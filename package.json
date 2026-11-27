@@ -1,0 +1,36 @@
+{
+  "name": "colab-deck",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Desktop & Web workbench for managing Google Colab runtimes, multi-account CCU quotas, interactive terminals, file sync, and MCP automation.",
+  "author": "suli",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/suli666-code/ColabDeck.git"
+  },
+  "homepage": "https://github.com/suli666-code/ColabDeck#readme",
+  "bugs": {
+    "url": "https://github.com/suli666-code/ColabDeck/issues"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "type": "module",
+  "scripts": {
+    "build": "pnpm --filter @colab-deck/shared build && pnpm --filter @colab-deck/server build && pnpm --filter @colab-deck/web build && pnpm --filter @colab-deck/desktop build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "vitest run",
+    "dev:server": "pnpm --filter @colab-deck/server dev",
+    "dev:web": "pnpm --filter @colab-deck/web dev",
+    "start": "pnpm --filter @colab-deck/server start",
+    "build:desktop": "pnpm --filter @colab-deck/shared build && pnpm --filter @colab-deck/server build && pnpm --filter @colab-deck/web build && pnpm --filter @colab-deck/desktop build",
+    "pack:exe": "pnpm build:desktop && pnpm --filter @colab-deck/desktop pack:win"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2",
+    "vitest": "^3.1.1"
+  }
+}

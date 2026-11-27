@@ -1,0 +1,49 @@
+import { MockAccountCreateSchema } from '@colab-deck/shared';
+import type { FastifyInstance } from 'fastify';
+import { ColabApiError } from '../colab/errors.js';
+import type { AppContext } from '../context.js';
+
+export function registerAuthRoutes(fastify: FastifyInstance, ctx: AppContext): void {
+  fastify.get('/api/accounts', async () => {
+    return { accounts: ctx.accounts.listAccounts() };
+  });
+
+  fastify.post('/api/accounts/oauth/start', async () => {
+    return ctx.accounts.startOAuthLogin();
+  });
+
+  fastify.get<{ Params: { state: string } }>(
+    '/api/accounts/oauth/status/:state',
+    async (req) => {
+      const status = ctx.accounts.getOAuthLoginStatus(req.params.state);
+      if (!status) {
+        throw new ColabApiError('VALIDATION_ERROR', 'OAuth login state not found', 404);
+      }
+      if (status.status === 'completed' && status.account) {
+        await ctx.ccuPoller.refreshAccountNow(status.account.id).catch(() => undefined);
+      }
+      return status;
+    },
+  );
+
+  fastify.post('/api/accounts/mock', async (req) => {
+    const input = MockAccountCreateSchema.parse(req.body);
+    const account = ctx.accounts.createMockAccount(input);
+    return { account, accounts: ctx.accounts.listAccounts() };
+  });
+
+  fastify.post<{ Params: { id: string } }>('/api/accounts/:id/activate', async (req) => {
+    const accounts = ctx.accounts.setActiveAccount(req.params.id);
+    return { accounts };
+  });
+
+  fastify.delete<{ Params: { id: string } }>('/api/accounts/:id', async (req) => {
+    const accounts = ctx.accounts.removeAccount(req.params.id);
+    return { accounts };
+  });
+
+  fastify.post('/api/accounts/refresh-ccu', async () => {
+    const accounts = await ctx.ccuPoller.refreshAllNow();
+    return { accounts };
+  });
+}

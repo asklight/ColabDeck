@@ -1,0 +1,52 @@
+{
+  "appId": "com.colabdeck.desktop",
+  "productName": "ColabDeck",
+  "directories": {
+    "output": "../../release",
+    "buildResources": "assets"
+  },
+  "files": [
+    "dist-app/main.cjs",
+    "assets/**/*",
+    "package.json"
+  ],
+  "extraResources": [
+    {
+      "from": "../web/dist",
+      "to": "web-dist",
+      "filter": ["**/*"]
+    },
+    {
+      "from": "dist-app/mcp-bridge.cjs",
+      "to": "mcp-bridge.cjs"
+    },
+    {
+      "from": "assets",
+      "to": "assets",
+      "filter": ["**/*"]
+    }
+  ],
+  "asar": true,
+  "npmRebuild": false,
+  "win": {
+    "target": [
+      {
+        "target": "nsis",
+        "arch": ["x64"]
+      },
+      {
+        "target": "dir",
+        "arch": ["x64"]
+      }
+    ],
+    "icon": "assets/icon.ico",
+    "artifactName": "ColabDeck Setup ${version}.${ext}"
+  },
+  "nsis": {
+    "oneClick": false,
+    "allowToChangeInstallationDirectory": true,
+    "createDesktopShortcut": true,
+    "createStartMenuShortcut": true,
+    "shortcutName": "ColabDeck"
+  }
+}
