@@ -19,7 +19,7 @@
   "type": "module",
   "scripts": {
     "build": "pnpm --filter @colab-deck/shared build && pnpm --filter @colab-deck/server build && pnpm --filter @colab-deck/web build && pnpm --filter @colab-deck/desktop build",
-    "typecheck": "pnpm -r typecheck",
+    "typecheck": "pnpm --filter @colab-deck/shared build && pnpm --filter @colab-deck/server build && pnpm -r typecheck",
     "test": "vitest run",
     "dev:server": "pnpm --filter @colab-deck/server dev",
     "dev:web": "pnpm --filter @colab-deck/web dev",
