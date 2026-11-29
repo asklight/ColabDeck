@@ -10,6 +10,7 @@ import {
   startLoopbackOAuthFlow,
 } from './oauth.js';
 import { resolveColabOAuthClient } from './default-oauth.js';
+import { GoogleHttpClient } from '../services/google-http.js';
 
 export interface OAuthLoginStatus {
   state: string;
@@ -24,6 +25,7 @@ export class AccountManager {
   private readonly activeLogins = new Map<string, OAuthLoginStatus & { handle: OAuthFlowHandle }>();
   private readonly refreshInFlight = new Map<string, Promise<string>>();
   private readonly refreshTokensFn: typeof refreshGoogleToken;
+  private readonly httpClient: GoogleHttpClient;
   private onAccountsChanged?: () => void;
 
   constructor(
@@ -31,10 +33,12 @@ export class AccountManager {
     deps?: {
       refreshTokensFn?: typeof refreshGoogleToken;
       onAccountsChanged?: () => void;
+      httpClient?: GoogleHttpClient;
     },
   ) {
     this.db = db;
-    this.refreshTokensFn = deps?.refreshTokensFn ?? refreshGoogleToken;
+    this.httpClient = deps?.httpClient ?? new GoogleHttpClient();
+    this.refreshTokensFn = deps?.refreshTokensFn ?? ((params) => refreshGoogleToken(params, this.httpClient));
     this.onAccountsChanged = deps?.onAccountsChanged;
   }
 
@@ -130,6 +134,7 @@ export class AccountManager {
       clientId: oauthClient.clientId,
       clientSecret: oauthClient.clientSecret,
       scopes,
+      httpClient: this.httpClient,
     });
 
     const entry: OAuthLoginStatus & { handle: OAuthFlowHandle } = {
@@ -179,6 +184,10 @@ export class AccountManager {
     return true;
   }
 
+  close(): void {
+    for (const state of this.activeLogins.keys()) this.cancelOAuthLogin(state);
+  }
+
   getOAuthLoginStatus(state: string): Omit<OAuthLoginStatus, 'handle'> | null {
     const entry = this.activeLogins.get(state);
     if (!entry) return null;
@@ -222,7 +231,7 @@ export class AccountManager {
       return existing;
     }
 
-    const refreshPromise = (async () => {
+    const refreshPromise = Promise.resolve().then(async () => {
       try {
         if (!tokens.refreshToken) {
           throw new Error('invalid_grant: missing refresh token');
@@ -267,7 +276,7 @@ export class AccountManager {
       } finally {
         this.refreshInFlight.delete(accountId);
       }
-    })();
+    });
 
     this.refreshInFlight.set(accountId, refreshPromise);
     return refreshPromise;

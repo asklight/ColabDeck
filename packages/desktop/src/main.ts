@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { app, BrowserWindow, Menu, Notification, shell, Tray, nativeImage } from 'electron';
+import { app, BrowserWindow, Menu, Notification, shell, Tray, nativeImage, session } from 'electron';
 import { buildServerApp, type ColabDeckApp } from '@colab-deck/server/app';
 import { loadConfig } from '@colab-deck/server/config';
 import {
@@ -242,8 +242,13 @@ app.whenReady().then(async () => {
   const { isPackaged, webDistDir, bridgePath, trayIconPath, windowIconPath } =
     resolveDesktopAssets();
   const config = loadConfig();
+  const googleSession = session.fromPartition('colabdeck-google');
 
   serverApp = await buildServerApp({
+    googleFetch: (input, init) => googleSession.fetch(
+      input instanceof URL ? input.toString() : input,
+      { ...init, credentials: 'omit' },
+    ),
     configOverrides: {
       dataDir: config.dataDir,
       dbPath: config.dbPath,

@@ -34,6 +34,7 @@ import { LocalFileSyncService } from './services/local-file-sync.js';
 import { RuntimeService } from './services/runtimes.js';
 import { TelemetryService } from './services/telemetry.js';
 import { TrainingMonitorService } from './services/training-monitor.js';
+import { GoogleHttpClient } from './services/google-http.js';
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 
@@ -60,6 +61,7 @@ function isLoopbackOriginHeader(originHeader?: string): boolean {
 }
 
 export interface ServerAppOptions {
+  googleFetch?: typeof fetch;
   configOverrides?: Partial<ServerConfig>;
   startBackground?: boolean;
   webDistDir?: string;
@@ -82,8 +84,10 @@ export async function buildServerApp(options: ServerAppOptions = {}): Promise<Co
   const config = loadConfig(options.configOverrides);
   const db = new ColabDeckDb(config);
   const eventBus = new EventBus();
+  const googleHttp = new GoogleHttpClient(options.googleFetch);
 
   const accounts = new AccountManager(db, {
+    httpClient: googleHttp,
     onAccountsChanged: () => {
       eventBus.emit({ type: 'accounts.updated', accounts: accounts.listAccounts() });
     },
@@ -400,6 +404,7 @@ export async function buildServerApp(options: ServerAppOptions = {}): Promise<Co
   const close = async () => {
     if (closed) return;
     closed = true;
+    accounts.close();
     telemetryService.stop();
     ccuPoller.stop();
     runtimeService.stop();
