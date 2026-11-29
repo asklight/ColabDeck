@@ -9,6 +9,7 @@ import {
   refreshGoogleToken,
   startLoopbackOAuthFlow,
 } from './oauth.js';
+import { resolveColabOAuthClient } from './default-oauth.js';
 
 export interface OAuthLoginStatus {
   state: string;
@@ -121,20 +122,13 @@ export class AccountManager {
     state: string;
     authUrl: string;
   }> {
-    const secrets = this.db.getOAuthSecrets();
-    if (!secrets.colabClientId || !secrets.colabClientSecret) {
-      throw new ColabApiError(
-        'VALIDATION_ERROR',
-        'Google Colab OAuth Client ID and Client Secret are missing.',
-        400,
-      );
-    }
+    const oauthClient = resolveColabOAuthClient(this.db.getOAuthSecrets());
 
     const scopes = [...COLAB_BASE_SCOPES];
 
     const handle = await startLoopbackOAuthFlow({
-      clientId: secrets.colabClientId,
-      clientSecret: secrets.colabClientSecret,
+      clientId: oauthClient.clientId,
+      clientSecret: oauthClient.clientSecret,
       scopes,
     });
 
@@ -154,7 +148,11 @@ export class AccountManager {
           name: result.profile.name,
           avatarUrl: result.profile.avatarUrl,
           scopes: result.scopes,
-          tokens: result.tokens,
+          tokens: {
+            ...result.tokens,
+            oauthClientId: oauthClient.clientId,
+            oauthClientSecret: oauthClient.clientSecret,
+          },
           status: 'active',
           isActive: true,
         });
@@ -171,6 +169,14 @@ export class AccountManager {
       state: handle.state,
       authUrl: handle.authUrl,
     };
+  }
+
+  cancelOAuthLogin(state: string): boolean {
+    const entry = this.activeLogins.get(state);
+    if (!entry) return false;
+    this.activeLogins.delete(state);
+    entry.handle.cancel();
+    return true;
   }
 
   getOAuthLoginStatus(state: string): Omit<OAuthLoginStatus, 'handle'> | null {
@@ -221,16 +227,23 @@ export class AccountManager {
         if (!tokens.refreshToken) {
           throw new Error('invalid_grant: missing refresh token');
         }
-        const secrets = this.db.getOAuthSecrets();
-        if (!secrets.colabClientId || !secrets.colabClientSecret) {
-          throw new Error('Missing Colab OAuth client configuration for token refresh');
-        }
+        const oauthClient =
+          tokens.oauthClientId && tokens.oauthClientSecret
+            ? {
+                clientId: tokens.oauthClientId,
+                clientSecret: tokens.oauthClientSecret,
+              }
+            : resolveColabOAuthClient(this.db.getOAuthSecrets());
         const nextTokens = await this.refreshTokensFn({
-          clientId: secrets.colabClientId,
-          clientSecret: secrets.colabClientSecret,
+          clientId: oauthClient.clientId,
+          clientSecret: oauthClient.clientSecret,
           refreshToken: tokens.refreshToken,
         });
-        this.db.updateAccountTokens(accountId, nextTokens);
+        this.db.updateAccountTokens(accountId, {
+          ...nextTokens,
+          oauthClientId: oauthClient.clientId,
+          oauthClientSecret: oauthClient.clientSecret,
+        });
         return nextTokens.accessToken;
       } catch (err) {
         if (isInvalidGrantError(err)) {

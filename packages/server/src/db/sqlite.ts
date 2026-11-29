@@ -17,6 +17,8 @@ export interface StoredOAuthTokens {
   expiryDate: number;
   tokenType?: string;
   idToken?: string;
+  oauthClientId?: string;
+  oauthClientSecret?: string;
 }
 
 export interface StoredOAuthSecrets {

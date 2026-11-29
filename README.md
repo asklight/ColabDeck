@@ -60,9 +60,13 @@ cp .env.example .env
 | --- | --- | --- |
 | `COLAB_DECK_PORT` | `3845` | 后端服务监听端口 |
 | `COLAB_DECK_DATA_DIR` | 系统本地应用数据目录 | SQLite 数据库（`colab-deck.db`）与主密钥（`master.key`）存储目录 |
-| `COLAB_OAUTH_CLIENT_ID` | 空 | Google OAuth 2.0 Client ID（Live 模式必需，也可在运行时通过设置接口写入并加密保存） |
-| `COLAB_OAUTH_CLIENT_SECRET` | 空 | Google OAuth 2.0 Client Secret（Live 模式必需） |
+| `COLAB_OAUTH_CLIENT_ID` | 空 | 可选自定义 Google OAuth Desktop Client ID；与 Secret 同时留空时使用内置客户端，也可通过设置接口加密保存 |
+| `COLAB_OAUTH_CLIENT_SECRET` | 空 | 可选自定义 Google OAuth Client Secret，需与 Client ID 一起配置 |
 | `COLAB_MOCK` | `0` | 设为 `1` 可启用离线 Mock 模式，无需 Google 账号即可体验全部工作台功能 |
+
+**添加真实 Google 账号**：使用 `COLAB_MOCK=0` 启动后，点击“登录 Google 账号”或账号管理中的“添加账号”，在系统浏览器完成授权并返回即可，无需先在 Google Cloud Console 创建项目或填写 Client ID/Secret。Google 授权页面可能显示“Google Cloud SDK”；内置客户端与 [Google 官方 Colab CLI](https://github.com/googlecolab/google-colab-cli/blob/7370b25f953a3f9a29f925a85607359f2f05d749/src/colab_cli/oauth_config.json) 使用的公开桌面客户端相同。ColabDeck 保留本机回环回调、PKCE 与 state 校验，仅请求个人资料、邮箱和 Colab 权限。
+
+如需使用自己的 OAuth 应用，可同时配置上述两个变量（Desktop app 类型）；只填写其中一项会提示配置不完整。每个新登录账号会将所用客户端与令牌一起加密保存，后续修改全局客户端不影响这些账号刷新。升级前的账号会在首次刷新时沿用当前自定义配置，因此请保留原配置直到刷新完成，或重新登录账号。内置客户端的可用性受 Google 策略控制；登录被限制时可使用自定义客户端。
 
 ### 3. 启动开发或生产模式
 

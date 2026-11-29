@@ -7,7 +7,7 @@ export const AccountsModal: React.FC<{ open: boolean; onClose: () => void }> = (
   open,
   onClose,
 }) => {
-  const { accounts, refreshAll, pushToast } = useColabDeck();
+  const { accounts, refreshAll, pushToast, settings } = useColabDeck();
   const [busy, setBusy] = useState(false);
 
   if (!open) return null;
@@ -95,6 +95,12 @@ export const AccountsModal: React.FC<{ open: boolean; onClose: () => void }> = (
         </div>
 
         <div className="flex-1 space-y-3 overflow-y-auto bg-[#f8fafc] p-4 text-sm">
+          {settings && !settings.colabOAuthConfigured && (
+            <div className="rounded border border-blue-200 bg-blue-50 px-3 py-2 text-[13px] text-blue-900">
+              点击“添加账号”即可在浏览器登录 Google，无需自行创建 OAuth 应用。
+              授权页面可能显示“Google Cloud SDK”，这是内置登录客户端的名称。
+            </div>
+          )}
           {accounts.map((acct) => {
             const ccu = acct.ccu;
             return (
