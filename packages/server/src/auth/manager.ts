@@ -189,6 +189,11 @@ export class AccountManager {
     for (const state of this.activeLogins.keys()) this.cancelOAuthLogin(state);
   }
 
+  requireReauthentication(accountId: string, message: string): void {
+    this.db.updateAccountStatus(accountId, 'reauth_required', message);
+    this.onAccountsChanged?.();
+  }
+
   getOAuthLoginStatus(state: string): Omit<OAuthLoginStatus, 'handle'> | null {
     const entry = this.activeLogins.get(state);
     if (!entry) return null;

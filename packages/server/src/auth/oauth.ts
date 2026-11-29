@@ -42,9 +42,14 @@ function createOAuthClient(
   return client;
 }
 
+export const COLAB_RUNTIME_SCOPE = 'https://www.googleapis.com/auth/cloud-platform';
+
 export const COLAB_BASE_SCOPES = [
   'profile',
   'email',
+  // The public Runtime API (colaboratory.googleapis.com) requires the
+  // Cloud Platform scope. This matches the official Colab CLI OAuth flow.
+  COLAB_RUNTIME_SCOPE,
   'https://www.googleapis.com/auth/colaboratory',
 ];
 

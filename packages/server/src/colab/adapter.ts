@@ -14,6 +14,7 @@ import type {
   TelemetrySnapshot,
 } from '@colab-deck/shared';
 import type { AccountManager } from '../auth/manager.js';
+import { COLAB_RUNTIME_SCOPE } from '../auth/oauth.js';
 import type { ColabDeckDb } from '../db/sqlite.js';
 import { ColabApiError } from './errors.js';
 import {
@@ -244,6 +245,16 @@ export class LiveColabAdapter implements ColabBackendAdapter {
     };
   }
 
+  private async getRuntimeAccessToken(accountId: string): Promise<string> {
+    const account = this.accounts.getAccount(accountId);
+    if (account && account.scopes.length > 0 && !account.scopes.includes(COLAB_RUNTIME_SCOPE)) {
+      const message = '此账号需要重新授权 Colab Runtime 权限（cloud-platform scope），请重新登录 Google 账号';
+      this.accounts.requireReauthentication(accountId, message);
+      throw new ColabApiError('REAUTH_REQUIRED', message, 401, { accountId });
+    }
+    return this.accounts.getValidAccessToken(accountId);
+  }
+
   async getUserInfo(accountId: string, activeAccelerators: AcceleratorModel[]): Promise<CcuInfo> {
     const token = await this.accounts.getValidAccessToken(accountId);
     try {
@@ -256,12 +267,12 @@ export class LiveColabAdapter implements ColabBackendAdapter {
   }
 
   async listRuntimeSpecs(accountId: string): Promise<RuntimeSpecInfo[]> {
-    const token = await this.accounts.getValidAccessToken(accountId);
+    const token = await this.getRuntimeAccessToken(accountId);
     return this.v2.listRuntimeSpecs(token);
   }
 
   async listRuntimes(accountId: string): Promise<DiscoveredRuntimeRecord[]> {
-    const token = await this.accounts.getValidAccessToken(accountId);
+    const token = await this.getRuntimeAccessToken(accountId);
     return this.v2.listRuntimes(token);
   }
 
@@ -274,7 +285,7 @@ export class LiveColabAdapter implements ColabBackendAdapter {
       requestId?: string;
     },
   ): Promise<ColabRuntimeRecord> {
-    const token = await this.accounts.getValidAccessToken(accountId);
+    const token = await this.getRuntimeAccessToken(accountId);
     return this.v2.assignRuntime(token, params);
   }
 
@@ -282,7 +293,7 @@ export class LiveColabAdapter implements ColabBackendAdapter {
     accountId: string,
     runtimeId: string,
   ): Promise<ColabRuntimeRecord> {
-    const token = await this.accounts.getValidAccessToken(accountId);
+    const token = await this.getRuntimeAccessToken(accountId);
     return this.v2.getRuntime(token, runtimeId);
   }
 
@@ -291,7 +302,7 @@ export class LiveColabAdapter implements ColabBackendAdapter {
     runtimeId: string,
     proxyContext?: { baseUrl: string; proxyToken: string },
   ): Promise<void> {
-    const token = await this.accounts.getValidAccessToken(accountId);
+    const token = await this.getRuntimeAccessToken(accountId);
     await this.kernels.close(runtimeId);
     await this.v2.deleteRuntime(token, runtimeId, proxyContext);
   }
