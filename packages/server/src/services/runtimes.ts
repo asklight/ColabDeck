@@ -365,6 +365,11 @@ export class RuntimeService {
             state: queueState,
           });
 
+          let allocated: {
+            record: Awaited<ReturnType<ColabBackendAdapter['assignRuntime']>>;
+            instance: RuntimeInstance;
+          } | null = null;
+
           try {
             const record = await adapter.assignRuntime(account.id, {
               variant: variantForAccelerator(candidate, input.variant),
@@ -410,6 +415,8 @@ export class RuntimeService {
               createdAt,
             };
 
+            allocated = { record, instance };
+
             this.managedRuntimes.set(instance.id, instance);
             this.refresher.schedule(instance.id, instance.tokenExpiresAt);
             this.ledger.startSession({
@@ -431,6 +438,33 @@ export class RuntimeService {
 
             return this.getRuntime(instance.id)!;
           } catch (err) {
+            // Allocation can succeed before local Jupyter/kernel setup fails.
+            // Release that runtime immediately so a failed request cannot leave
+            // a paid instance running in the background.
+            if (allocated) {
+              let released = false;
+              try {
+                await adapter.deleteRuntime(account.id, allocated.record.id, {
+                  baseUrl: allocated.record.baseUrl,
+                  proxyToken: allocated.record.proxyToken,
+                });
+                released = true;
+              } catch {
+                // Keep the managed row when release fails so the user can retry
+                // from the normal release action and we do not lose its endpoint.
+              }
+              if (released) {
+                this.refresher.cancel(allocated.instance.id);
+                this.managedRuntimes.delete(allocated.instance.id);
+                this.db.deleteManagedRuntime(allocated.instance.id);
+                this.ledger.endSession({
+                  runtimeId: allocated.instance.id,
+                  endCcu: null,
+                  stopReason: 'connection_failed',
+                });
+                this.eventBus.emit({ type: 'runtimes.updated', runtimes: this.getAllRuntimes() });
+              }
+            }
             if (err instanceof ColabApiError && err.code === 'ACCELERATOR_UNAVAILABLE') {
               lastUnavailableErr = err;
               continue;

@@ -353,8 +353,15 @@ export class LiveColabAdapter implements ColabBackendAdapter {
     try {
       await this.v2.deleteRuntime(token, runtimeId, proxyContext);
     } catch (err) {
-      if (!isPublicRuntimeQuotaError(err)) throw err;
-      await this.v2.deleteRuntimeViaTunnel(token, runtimeId);
+      const publicDeleteRejected = err instanceof ColabApiError &&
+        err.code === 'INTERNAL_ERROR' &&
+        (err.details?.status === 400 || isPublicRuntimeQuotaError(err));
+      if (!publicDeleteRejected) throw err;
+      // Tunnel-created runtimes use the endpoint as their local id. For a
+      // public-API runtime, resolve the endpoint saved alongside the runtime
+      // before asking the tunnel API to release it.
+      const endpoint = this.db.getManagedRuntimeRow(runtimeId)?.endpoint || runtimeId;
+      await this.v2.deleteRuntimeViaTunnel(token, endpoint);
     }
   }
 

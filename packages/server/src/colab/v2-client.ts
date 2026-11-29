@@ -233,7 +233,7 @@ export class ColabV2Client {
   }
 
   async deleteRuntimeViaTunnel(accessToken: string, runtimeNameOrId: string): Promise<void> {
-    const url = `https://colab.research.google.com/tun/m/unassign/${encodeURIComponent(stripRuntimePrefix(runtimeNameOrId))}`;
+    const url = `https://colab.research.google.com/tun/m/unassign/${encodeURIComponent(stripRuntimePrefix(runtimeNameOrId))}?authuser=0`;
     const tokenRes = await fetch(url, { headers: this.tunnelHeaders(accessToken) });
     const tokenText = await tokenRes.text();
     if (!tokenRes.ok) throw mapGoogleRpcError(tokenRes.status, tokenText);
