@@ -5,6 +5,7 @@ import {
   type RuntimeShape,
   type RuntimeSpecInfo,
   type RuntimeVariant,
+  type SubscriptionTier,
 } from '@colab-deck/shared';
 import { mapGoogleRpcError, parseColabJson } from './errors.js';
 import { normalizeAccelerator } from './v1-client.js';
@@ -301,6 +302,93 @@ export class ColabV2Client {
     }
 
     return Array.from(grouped.values());
+  }
+
+  async getSubscription(accessToken: string): Promise<SubscriptionTier> {
+    try {
+      const res = await fetch(`${this.baseUrl}/v1beta/subscription`, {
+        method: 'GET',
+        headers: this.headers(accessToken),
+      });
+      const bodyText = await res.text();
+      if (!res.ok) throw mapGoogleRpcError(res.status, bodyText);
+      return this.normalizeSubscriptionTier(String((parseColabJson<{ tier?: string }>(bodyText)).tier || ''));
+    } catch (restError) {
+      // Google also exposes this read-only method through its official MCP
+      // endpoint. Some OAuth clients are rejected by the REST gateway's quota
+      // project check while the MCP facade still accepts the same token.
+      try {
+        const res = await fetch(`${this.baseUrl}/mcp`, {
+          method: 'POST',
+          headers: {
+            ...this.headers(accessToken),
+            Accept: 'application/json, text/event-stream',
+          },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'tools/call',
+            params: { name: 'get_subscription', arguments: {} },
+          }),
+        });
+        const bodyText = await res.text();
+        if (!res.ok) throw mapGoogleRpcError(res.status, bodyText);
+        const tier = this.findSubscriptionTier(bodyText);
+        if (!tier) throw mapGoogleRpcError(502, 'Colab MCP returned no subscription tier');
+        return this.normalizeSubscriptionTier(tier);
+      } catch {
+        throw restError;
+      }
+    }
+  }
+
+  private normalizeSubscriptionTier(tier: string): SubscriptionTier {
+    switch (tier) {
+      case 'SUBSCRIPTION_TIER_PRO':
+      case 'PRO':
+        return 'PRO';
+      case 'SUBSCRIPTION_TIER_PRO_PLUS':
+      case 'PRO_PLUS':
+        return 'PRO_PLUS';
+      case 'SUBSCRIPTION_TIER_FREE':
+      case 'FREE':
+        return 'NONE';
+      default:
+        throw mapGoogleRpcError(502, `Colab returned an unknown subscription tier: ${tier || 'missing'}`);
+    }
+  }
+
+  private findSubscriptionTier(rawText: string): string | null {
+    const candidates = [rawText];
+    for (const match of rawText.matchAll(/data:\s*(\{.*?\})(?:\r?\n|$)/gs)) {
+      candidates.push(match[1]);
+    }
+    const visit = (value: unknown): string | null => {
+      if (typeof value === 'string' && /^(?:SUBSCRIPTION_TIER_)?(?:FREE|PRO|PRO_PLUS)$/.test(value)) {
+        return value;
+      }
+      if (Array.isArray(value)) {
+        for (const item of value) {
+          const found = visit(item);
+          if (found) return found;
+        }
+      } else if (value && typeof value === 'object') {
+        for (const item of Object.values(value)) {
+          const found = visit(item);
+          if (found) return found;
+        }
+      }
+      return null;
+    };
+    for (const candidate of candidates) {
+      try {
+        const found = visit(parseColabJson<unknown>(candidate));
+        if (found) return found;
+      } catch {
+        // Continue through SSE frames or non-JSON keep-alive lines.
+      }
+    }
+    return null;
   }
 
   async listRuntimes(accessToken: string): Promise<ColabRuntimeRecord[]> {

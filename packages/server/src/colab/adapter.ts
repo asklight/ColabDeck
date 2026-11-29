@@ -12,6 +12,7 @@ import {
   type RuntimeShape,
   type RuntimeSpecInfo,
   type RuntimeVariant,
+  type SubscriptionTier,
   type TelemetrySnapshot,
 } from '@colab-deck/shared';
 import type { AccountManager } from '../auth/manager.js';
@@ -49,6 +50,7 @@ export interface ColabBackendAdapter {
   readonly isMock: boolean;
 
   getUserInfo(accountId: string, activeAccelerators: AcceleratorModel[]): Promise<CcuInfo>;
+  getSubscription?(accountId: string): Promise<SubscriptionTier>;
   listRuntimeSpecs(accountId: string): Promise<RuntimeSpecInfo[]>;
   listRuntimes(accountId: string): Promise<DiscoveredRuntimeRecord[]>;
   assignRuntime(
@@ -271,6 +273,11 @@ export class LiveColabAdapter implements ColabBackendAdapter {
       const refreshed = await this.accounts.getValidAccessToken(accountId, true);
       return this.v1.getUserInfo(refreshed, activeAccelerators);
     }
+  }
+
+  async getSubscription(accountId: string): Promise<SubscriptionTier> {
+    const token = await this.getRuntimeAccessToken(accountId);
+    return this.v2.getSubscription(token);
   }
 
   async listRuntimeSpecs(accountId: string): Promise<RuntimeSpecInfo[]> {

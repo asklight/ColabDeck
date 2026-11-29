@@ -120,8 +120,20 @@ export class CcuPollerService {
     const activeAccs = this.getActiveAccelerators(accountId);
     try {
       const ccu = await adapter.getUserInfo(accountId, activeAccs);
+      let resolvedCcu = ccu;
+      if (ccu.subscriptionTier === null && adapter.getSubscription) {
+        try {
+          resolvedCcu = {
+            ...ccu,
+            subscriptionTier: await adapter.getSubscription(accountId),
+          };
+        } catch {
+          // The balance endpoint remains useful when the subscription endpoint
+          // is unavailable; keep showing the tier as unknown in that case.
+        }
+      }
       this.db.updateAccountStatus(accountId, 'active', null);
-      return this.accounts.updateAccountCcu(accountId, ccu);
+      return this.accounts.updateAccountCcu(accountId, resolvedCcu);
     } catch (err) {
       const requiresLogin =
         (err instanceof ColabApiError && err.code === 'REAUTH_REQUIRED') ||

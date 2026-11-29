@@ -681,6 +681,12 @@ describe('Live production defaults & Colab v1/v2 wire protocol', () => {
           return;
         }
 
+        if (req.url === '/v1beta/subscription') {
+          expect(req.headers.authorization).toBe('Bearer tok-1');
+          res.end(`)]}'\n${JSON.stringify({ name: 'subscription', tier: 'SUBSCRIPTION_TIER_PRO_PLUS' })}`);
+          return;
+        }
+
         if (req.url?.startsWith('/v1beta/runtimes?requestId=')) {
           seenCreateBody = JSON.parse(rawBody) as Record<string, unknown>;
           res.end(
@@ -736,6 +742,7 @@ describe('Live production defaults & Colab v1/v2 wire protocol', () => {
       });
 
       const v2 = new ColabV2Client(baseUrl);
+      await expect(v2.getSubscription('tok-1')).resolves.toBe('PRO_PLUS');
       const specs = await v2.listRuntimeSpecs('tok-1');
       expect(specs).toHaveLength(1);
       expect(specs[0].accelerator).toBe('L4');
@@ -869,6 +876,30 @@ describe('Live production defaults & Colab v1/v2 wire protocol', () => {
     expect(requests[0].headers.get('authorization')).toBe('Bearer oauth-token');
     expect(requests[0].headers.get('x-colab-client-agent')).toBe('colab-cli');
     expect(requests[1].headers.get('x-goog-colab-token')).toBe('xsrf-token');
+  });
+
+  it('falls back to the official Colab MCP subscription facade when REST is quota-rejected', async () => {
+    const calls: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      calls.push(url);
+      if (url.endsWith('/v1beta/subscription')) {
+        return new Response('{"error":{"message":"quota project required"}}', { status: 403 });
+      }
+      if (url.endsWith('/mcp')) {
+        return new Response('data: {"result":{"structuredContent":{"tier":"SUBSCRIPTION_TIER_PRO"}}}\n\n', {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream' },
+        });
+      }
+      throw new Error(`Unexpected request ${url}`);
+    });
+
+    await expect(new ColabV2Client().getSubscription('oauth-token')).resolves.toBe('PRO');
+    expect(calls).toEqual([
+      'https://colaboratory.googleapis.com/v1beta/subscription',
+      'https://colaboratory.googleapis.com/mcp',
+    ]);
   });
 });
 
