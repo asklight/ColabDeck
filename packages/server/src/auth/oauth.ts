@@ -3,6 +3,7 @@ import http from 'node:http';
 import { CodeChallengeMethod, OAuth2Client } from 'google-auth-library';
 import type { StoredOAuthTokens } from '../db/sqlite.js';
 import { GoogleHttpClient } from '../services/google-http.js';
+import { sendOAuthResultPage } from './oauth-page.js';
 
 function createOAuthClient(
   clientId: string,
@@ -139,6 +140,7 @@ export async function startLoopbackOAuthFlow(params: {
   scopes: string[];
   timeoutMs?: number;
   httpClient?: GoogleHttpClient;
+  workbenchUrl?: string;
 }): Promise<OAuthFlowHandle> {
   const state = crypto.randomBytes(16).toString('hex');
   const { codeVerifier, codeChallenge } = createPkcePair();
@@ -216,25 +218,22 @@ export async function startLoopbackOAuthFlow(params: {
 
       if (returnedState !== state) {
         res.statusCode = 400;
-        res.end('Invalid OAuth state');
+        sendOAuthResultPage(res, { status: 'invalid', workbenchUrl: params.workbenchUrl });
         return;
       }
 
       if (closed || processing) {
         res.statusCode = 409;
-        res.end('Authorization is already being processed. Return to ColabDeck.');
+        sendOAuthResultPage(res, { status: 'processing', workbenchUrl: params.workbenchUrl });
         return;
       }
 
       if (errorParam || !code) {
         res.statusCode = 400;
-        res.setHeader('Content-Type', 'text/html; charset=utf-8');
-        res.end(
-          `<html><body style="font-family:sans-serif;background:#0f172a;color:#f8fafc;padding:40px">
-          <h2>ColabDeck Authorization Cancelled</h2>
-          <p>Authorization was cancelled or no authorization code was supplied.</p>
-          <p>You may close this browser tab.</p></body></html>`,
-        );
+        sendOAuthResultPage(res, {
+          status: errorParam === 'access_denied' ? 'cancelled' : 'error',
+          workbenchUrl: params.workbenchUrl,
+        });
         cleanup();
         rejectFlow(new Error(`Google OAuth rejected: ${errorParam || 'missing code'}`));
         return;
@@ -252,14 +251,7 @@ export async function startLoopbackOAuthFlow(params: {
       const grantedScopes = creds.scope ? creds.scope.split(' ') : params.scopes;
 
       res.statusCode = 200;
-      res.setHeader('Content-Type', 'text/html; charset=utf-8');
-      res.end(
-        `<html><body style="font-family:sans-serif;background:#090d16;color:#f8fafc;padding:40px;text-align:center">
-        <h2 style="color:#34d399">ColabDeck Connected Successfully</h2>
-        <p>Your Google account is connected.</p>
-        <p style="color:#94a3b8">You can close this tab and return to ColabDeck.</p>
-        <script>setTimeout(() => window.close(), 1500);</script></body></html>`,
-      );
+      sendOAuthResultPage(res, { status: 'success', email: profile.email, workbenchUrl: params.workbenchUrl });
 
       cleanup();
       resolveFlow({
@@ -275,7 +267,7 @@ export async function startLoopbackOAuthFlow(params: {
       });
     } catch (err) {
       res.statusCode = 500;
-      res.end('Authentication error. Check ColabDeck logs.');
+      sendOAuthResultPage(res, { status: 'error', workbenchUrl: params.workbenchUrl });
       cleanup();
       rejectFlow(err instanceof Error ? err : new Error(String(err)));
     }

@@ -10,7 +10,10 @@ export function registerAuthRoutes(fastify: FastifyInstance, ctx: AppContext): v
   });
 
   fastify.post('/api/accounts/oauth/start', async () => {
-    return ctx.accounts.startOAuthLogin();
+    const address = fastify.server.address();
+    const host = address && typeof address === 'object' && address.family === 'IPv6' ? '[::1]' : '127.0.0.1';
+    const workbenchUrl = address && typeof address === 'object' ? `http://${host}:${address.port}/` : undefined;
+    return ctx.accounts.startOAuthLogin(workbenchUrl);
   });
 
   fastify.get<{ Params: { state: string } }>(

@@ -122,7 +122,7 @@ export class AccountManager {
     return summary;
   }
 
-  async startOAuthLogin(): Promise<{
+  async startOAuthLogin(workbenchUrl?: string): Promise<{
     state: string;
     authUrl: string;
   }> {
@@ -135,6 +135,7 @@ export class AccountManager {
       clientSecret: oauthClient.clientSecret,
       scopes,
       httpClient: this.httpClient,
+      workbenchUrl,
     });
 
     const entry: OAuthLoginStatus & { handle: OAuthFlowHandle } = {

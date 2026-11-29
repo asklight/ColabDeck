@@ -36,6 +36,37 @@ afterEach(async () => {
 });
 
 describe('Google sign-in without manual OAuth setup', () => {
+  it('returns to the actual workbench port and shows cancellation without reflecting callback input', async () => {
+    const app = await createApp();
+    await app.fastify.listen({ host: '127.0.0.1', port: 0 });
+    const address = app.fastify.server.address();
+    if (!address || typeof address === 'string') throw new Error('Expected a TCP address');
+    const start = await app.fastify.inject({
+      method: 'POST', url: '/api/accounts/oauth/start', headers: { host: 'localhost:9999' },
+    });
+    expect(start.statusCode).toBe(200);
+    const { state, authUrl } = start.json<{ state: string; authUrl: string }>();
+    logins.push({ manager: app.accounts, state });
+    const callback = new URL(new URL(authUrl).searchParams.get('redirect_uri')!);
+    callback.searchParams.set('state', 'wrong-state');
+    callback.searchParams.set('error', '<script>untrusted</script>');
+    const invalid = await fetch(callback);
+    expect(invalid.status).toBe(400);
+    const invalidHtml = await invalid.text();
+    expect(invalidHtml).toContain('请重新开始登录');
+    expect(invalidHtml).not.toContain('<script>untrusted</script>');
+    callback.searchParams.set('state', state);
+    callback.searchParams.set('error', 'access_denied');
+    const response = await fetch(callback);
+    expect(response.status).toBe(400);
+    const html = await response.text();
+    expect(html).toContain('这次先不连接');
+    expect(html).toContain(`href="http://127.0.0.1:${address.port}/"`);
+    expect(html).not.toContain('localhost:9999');
+    expect(app.accounts.getOAuthLoginStatus(state)?.status).toBe('failed');
+    expect(app.accounts.listAccounts()).toEqual([]);
+  });
+
   it.each(['bundled', 'custom'] as const)(
     'completes %s login and keeps its encrypted client for later refreshes',
     async (source) => {

@@ -74,6 +74,9 @@ describe('OAuth callback resilience', () => {
     try {
       const response = await fetch(`${flow.redirectUri}?state=${flow.state}&code=one-use-code`);
       expect(response.status).toBe(500);
+      const html = await response.text();
+      expect(html).toContain('暂时无法连接账号');
+      expect(html).not.toContain('one-use-code');
       await failure;
       expect(transport).toHaveBeenCalledTimes(1);
     } finally { flow.cancel(); }
@@ -91,17 +94,25 @@ describe('OAuth callback resilience', () => {
       if (profileCalls === 1) throw new TypeError('fetch failed');
       profileStarted();
       await blocked;
-      return Response.json({ id: '123', email: 'test@example.com' });
+      return Response.json({ id: '123', email: '<img src=x onerror=alert(1)>@example.com' });
     });
-    const flow = await startLoopbackOAuthFlow({ clientId: 'id', clientSecret: 'secret', scopes: ['email'], httpClient: new GoogleHttpClient(transport, 1000, 0) });
+    const flow = await startLoopbackOAuthFlow({ clientId: 'id', clientSecret: 'secret', scopes: ['email'], httpClient: new GoogleHttpClient(transport, 1000, 0), workbenchUrl: 'javascript:alert(1)' });
     const url = `${flow.redirectUri}?state=${flow.state}&code=one-use-code`;
     try {
       const callback = fetch(url);
       await started;
       expect((await fetch(url)).status).toBe(409);
       releaseProfile();
-      expect((await callback).status).toBe(200);
-      expect((await flow.waitForCompletion).profile.email).toBe('test@example.com');
+      const response = await callback;
+      expect(response.status).toBe(200);
+      const html = await response.text();
+      expect(html).toContain('&lt;img src=x onerror=alert(1)&gt;@example.com');
+      expect(html).not.toContain('<img src=x');
+      expect(html).not.toContain('javascript:');
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('referrer-policy')).toBe('no-referrer');
+      expect(response.headers.get('content-security-policy')).toContain("script-src 'nonce-");
+      expect((await flow.waitForCompletion).profile.email).toBe('<img src=x onerror=alert(1)>@example.com');
       expect(transport.mock.calls.filter(([target]) => String(target).includes('/token'))).toHaveLength(1);
       expect(profileCalls).toBe(2);
     } finally { releaseProfile(); flow.cancel(); }
