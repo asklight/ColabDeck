@@ -94,7 +94,7 @@ export async function buildServerApp(options: ServerAppOptions = {}): Promise<Co
   });
 
   const helperKernels = new HelperKernelManager();
-  const v1Client = new ColabV1Client();
+  const v1Client = new ColabV1Client(undefined, undefined, googleHttp);
   const v2Client = new ColabV2Client();
   const proxyClient = new RuntimeProxyClient();
 

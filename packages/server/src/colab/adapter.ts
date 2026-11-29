@@ -246,7 +246,13 @@ export class LiveColabAdapter implements ColabBackendAdapter {
 
   async getUserInfo(accountId: string, activeAccelerators: AcceleratorModel[]): Promise<CcuInfo> {
     const token = await this.accounts.getValidAccessToken(accountId);
-    return this.v1.getUserInfo(token, activeAccelerators);
+    try {
+      return await this.v1.getUserInfo(token, activeAccelerators);
+    } catch (err) {
+      if (!(err instanceof ColabApiError) || err.code !== 'REAUTH_REQUIRED') throw err;
+      const refreshed = await this.accounts.getValidAccessToken(accountId, true);
+      return this.v1.getUserInfo(refreshed, activeAccelerators);
+    }
   }
 
   async listRuntimeSpecs(accountId: string): Promise<RuntimeSpecInfo[]> {

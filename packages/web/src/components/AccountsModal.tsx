@@ -46,8 +46,13 @@ export const AccountsModal: React.FC<{ open: boolean; onClose: () => void }> = (
   const handleRefreshCcu = async () => {
     setBusy(true);
     try {
-      await api.refreshAllCcu();
-      pushToast('info', '已刷新所有账号 CCU 状态');
+      const { accounts: updated } = await api.refreshAllCcu();
+      await refreshAll();
+      const failed = updated.filter((account) => account.status !== 'active' || !account.ccu);
+      pushToast(
+        failed.length ? 'error' : 'success',
+        failed.length ? `${failed.length} 个账号未能刷新 CCU，请查看账号下方提示` : '已刷新所有账号 CCU 状态',
+      );
     } catch (err) {
       pushToast('error', err instanceof Error ? err.message : '刷新失败');
     } finally {
@@ -117,7 +122,7 @@ export const AccountsModal: React.FC<{ open: boolean; onClose: () => void }> = (
                     <div className="flex items-center gap-2">
                       <span className="text-[15px] font-semibold text-slate-900">{acct.name}</span>
                       <span className="rounded bg-blue-100 px-1.5 py-0.5 font-mono text-xs font-medium text-blue-800">
-                        {ccu?.subscriptionTier ?? 'NONE'}
+                        {ccu?.subscriptionTier ?? '套餐未知'}
                       </span>
                       {acct.isActive && (
                         <span className="inline-flex items-center gap-1 rounded bg-emerald-100 px-2 py-0.5 text-xs font-medium text-emerald-800">
@@ -156,6 +161,11 @@ export const AccountsModal: React.FC<{ open: boolean; onClose: () => void }> = (
                   </div>
                 </div>
 
+                {acct.statusMessage && (
+                  <div role="alert" className="mt-3 break-words rounded border border-amber-200 bg-amber-50 p-2 text-[13px] text-amber-900">
+                    {acct.statusMessage}{ccu ? '（下方为上次成功获取的数据）' : ''}
+                  </div>
+                )}
                 <div className="mt-3 grid grid-cols-4 gap-2 rounded border border-slate-200 bg-slate-50 p-3 text-[13px]">
                   <div>
                     <div className="text-slate-600">CCU 余额</div>
@@ -172,13 +182,13 @@ export const AccountsModal: React.FC<{ open: boolean; onClose: () => void }> = (
                   <div>
                     <div className="text-slate-600">预计续航</div>
                     <div className="font-mono font-medium text-slate-900">
-                      {ccu?.estimatedHoursRemaining ? `${ccu.estimatedHoursRemaining}h` : '待机'}
+                      {!ccu ? '--' : ccu.estimatedHoursRemaining !== null ? `${ccu.estimatedHoursRemaining}h` : ccu.consumptionRateHourly === 0 ? '待机' : '--'}
                     </div>
                   </div>
                   <div>
                     <div className="text-slate-600">可用卡型</div>
                     <div className="truncate font-mono font-medium text-slate-900">
-                      {(ccu?.eligibleAccelerators ?? ['T4', 'CPU']).join(', ')}
+                      {ccu ? ccu.eligibleAccelerators.join(', ') : '--'}
                     </div>
                   </div>
                 </div>

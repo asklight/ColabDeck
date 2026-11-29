@@ -14,7 +14,7 @@ export interface FreeCcuQuotaInfo {
 }
 
 export interface CcuInfo {
-  subscriptionTier: SubscriptionTier;
+  subscriptionTier: SubscriptionTier | null;
   paidComputeUnitsBalance: number;
   consumptionRateHourly: number;
   rateSource: 'live' | 'estimated';

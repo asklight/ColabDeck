@@ -203,7 +203,7 @@ export const TopToolbar: React.FC<{
               {activeAccount?.email}
             </span>
             <span className="rounded bg-blue-100 px-1.5 py-0.5 font-mono text-xs font-semibold text-blue-800">
-              {activeAccount?.ccu?.subscriptionTier ?? 'NONE'}
+              {activeAccount?.ccu?.subscriptionTier ?? '套餐未知'}
             </span>
             <span className="font-mono font-semibold text-emerald-700">
               {activeAccount?.ccu ? `${activeAccount.ccu.paidComputeUnitsBalance.toFixed(1)} CU` : '--'}

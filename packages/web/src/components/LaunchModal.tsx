@@ -96,7 +96,7 @@ export const LaunchModal: React.FC<{ open: boolean; onClose: () => void }> = ({
             >
               {accounts.map((a) => (
                 <option key={a.id} value={a.id}>
-                  {a.email} ({a.ccu?.subscriptionTier ?? 'NONE'} ·{' '}
+                  {a.email} ({a.ccu?.subscriptionTier ?? '套餐未知'} ·{' '}
                   {a.ccu ? `${a.ccu.paidComputeUnitsBalance.toFixed(1)} CU` : '--'})
                 </option>
               ))}

@@ -639,18 +639,17 @@ describe('Live production defaults & Colab v1/v2 wire protocol', () => {
         const rawBody = Buffer.concat(chunks).toString('utf8');
         res.setHeader('Content-Type', 'application/json');
 
-        if (req.url?.startsWith('/v1/user-info')) {
+        if (req.url?.startsWith('/tun/m/ccu-info')) {
           seenV1Path = req.url;
-          expect(req.headers['x-colab-client-agent']).toBe('vscode');
-          expect(req.headers['x-colab-vs-code-extension-version']).toBe('0.9.7');
+          expect(req.headers['x-colab-client-agent']).toBe('colab-cli');
           res.end(
             `)]}'\n` +
               JSON.stringify({
                 subscriptionTier: 'SUBSCRIPTION_TIER_PRO',
-                paidComputeUnitsBalance: 199.5,
+                currentBalance: 199.5,
                 consumptionRateHourly: 2.3,
                 assignmentsCount: 1,
-                eligibleAccelerators: ['T4', 'L4', 'A100'],
+                eligibleGpus: ['T4', 'L4', 'A100'],
                 freeCcuQuotaInfo: { remainingTokens: '25', nextRefillTimestampSec: 1700000000 },
               }),
           );
@@ -717,12 +716,12 @@ describe('Live production defaults & Colab v1/v2 wire protocol', () => {
     const baseUrl = `http://127.0.0.1:${port}`;
 
     try {
-      const v1 = new ColabV1Client(baseUrl);
+      const v1 = new ColabV1Client(baseUrl, baseUrl);
       const ccu = await v1.getUserInfo('tok-1');
-      expect(seenV1Path).toBe('/v1/user-info?get_ccu_consumption_info=true');
+      expect(seenV1Path).toBe('/tun/m/ccu-info?authuser=0');
       expect(ccu.subscriptionTier).toBe('PRO');
       expect(ccu.freeCcuQuotaInfo?.remainingTokens).toBe(25);
-      expect(ccu.eligibleAccelerators).toEqual(['T4', 'L4', 'A100']);
+      expect(ccu.eligibleAccelerators).toEqual(['T4', 'L4', 'A100', 'CPU']);
 
       await v1.enableCredentialPropagation({
         accessToken: 'tok-1',

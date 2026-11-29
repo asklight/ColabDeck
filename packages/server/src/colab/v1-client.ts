@@ -4,20 +4,16 @@ import {
   REFERENCE_CCU_RATES,
   type SubscriptionTier,
 } from '@colab-deck/shared';
-import { mapGoogleRpcError, parseColabJson } from './errors.js';
+import { ColabApiError, mapGoogleRpcError, parseColabJson } from './errors.js';
+import { GoogleHttpClient } from '../services/google-http.js';
 
 export interface RawUserInfoResponse {
+  currentBalance: number;
+  eligibleGpus?: string[];
+  eligibleTpus?: string[];
   subscriptionTier?: string;
-  paidComputeUnitsBalance?: number;
   consumptionRateHourly?: number;
   assignmentsCount?: number;
-  eligibleAccelerators?: Array<
-    | string
-    | {
-        variant?: string;
-        models?: string[];
-      }
-  >;
   freeCcuQuotaInfo?: {
     remainingTokens?: number | string;
     nextRefillTimestampSec?: number;
@@ -31,7 +27,7 @@ export interface CredentialPropagationResult {
 
 const VALID_ACCELERATORS = new Set<AcceleratorModel>(['T4', 'L4', 'A100', 'V5E1', 'V28', 'CPU']);
 
-function normalizeTier(raw?: string): SubscriptionTier {
+function normalizeTier(raw?: string): SubscriptionTier | null {
   switch (raw) {
     case 'PRO':
     case 'SUBSCRIPTION_TIER_PRO':
@@ -42,8 +38,11 @@ function normalizeTier(raw?: string): SubscriptionTier {
     case 'PAY_AS_YOU_GO':
     case 'SUBSCRIPTION_TIER_PAY_AS_YOU_GO':
       return 'PAY_AS_YOU_GO';
-    default:
+    case 'NONE':
+    case 'SUBSCRIPTION_TIER_NONE':
       return 'NONE';
+    default:
+      return null;
   }
 }
 
@@ -59,9 +58,15 @@ export function normalizeAccelerator(raw?: string): AcceleratorModel {
 
 export class ColabV1Client {
   private readonly baseUrl: string;
+  private readonly sessionBaseUrl: string;
 
-  constructor(baseUrl = 'https://colab.pa.googleapis.com') {
+  constructor(
+    baseUrl = 'https://colab.pa.googleapis.com',
+    sessionBaseUrl = 'https://colab.research.google.com',
+    private readonly httpClient = new GoogleHttpClient(),
+  ) {
     this.baseUrl = baseUrl.replace(/\/$/, '');
+    this.sessionBaseUrl = sessionBaseUrl.replace(/\/$/, '');
   }
 
   private commonHeaders(accessToken: string): Record<string, string> {
@@ -75,37 +80,42 @@ export class ColabV1Client {
   }
 
   async getUserInfo(accessToken: string, activeAccelerators: AcceleratorModel[] = []): Promise<CcuInfo> {
-    const res = await fetch(
-      `${this.baseUrl}/v1/user-info?get_ccu_consumption_info=true`,
+    const res = await this.httpClient.request(
+      `${this.sessionBaseUrl}/tun/m/ccu-info?authuser=0`,
       {
         method: 'GET',
-        headers: this.commonHeaders(accessToken),
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'X-Colab-Client-Agent': 'colab-cli',
+          Accept: 'application/json',
+        },
       },
     );
 
-    const bodyText = await res.text();
+    const bodyText = res.body;
     if (!res.ok) {
       throw mapGoogleRpcError(res.status, bodyText);
     }
 
     const raw = parseColabJson<RawUserInfoResponse>(bodyText);
+    if (
+      typeof raw.currentBalance !== 'number' || !Number.isFinite(raw.currentBalance) ||
+      typeof raw.consumptionRateHourly !== 'number' || !Number.isFinite(raw.consumptionRateHourly) ||
+      typeof raw.assignmentsCount !== 'number' || !Number.isFinite(raw.assignmentsCount)
+    ) {
+      throw new ColabApiError('INTERNAL_ERROR', 'Colab returned an invalid CCU response', 502);
+    }
     const eligibleSet = new Set<AcceleratorModel>();
-    for (const item of raw.eligibleAccelerators ?? []) {
-      if (typeof item === 'string') {
-        eligibleSet.add(normalizeAccelerator(item));
-      } else {
-        for (const model of item.models ?? []) {
-          eligibleSet.add(normalizeAccelerator(model));
-        }
+    for (const model of [...(raw.eligibleGpus ?? []), ...(raw.eligibleTpus ?? [])]) {
+      // Only advertise accelerators this workbench can launch; unknown models are not CPUs.
+      if (VALID_ACCELERATORS.has(model as AcceleratorModel)) {
+        eligibleSet.add(model as AcceleratorModel);
       }
     }
-    if (eligibleSet.size === 0) {
-      eligibleSet.add('T4');
-      eligibleSet.add('CPU');
-    }
+    eligibleSet.add('CPU');
 
-    const balance = Number(raw.paidComputeUnitsBalance ?? 0);
-    const liveRate = Number(raw.consumptionRateHourly ?? 0);
+    const balance = raw.currentBalance;
+    const liveRate = raw.consumptionRateHourly;
     let rate = liveRate;
     let rateSource: 'live' | 'estimated' = 'live';
 
