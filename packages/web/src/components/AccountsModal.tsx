@@ -2,46 +2,18 @@ import { RefreshCw, ShieldAlert, Trash2, UserCheck, UserPlus, X } from 'lucide-r
 import React, { useState } from 'react';
 import { api } from '../api/client';
 import { useColabDeck } from '../api/ColabDeckContext';
+import { useGoogleLogin } from '../api/useGoogleLogin';
 
 export const AccountsModal: React.FC<{ open: boolean; onClose: () => void }> = ({
   open,
   onClose,
 }) => {
   const { accounts, refreshAll, pushToast, settings } = useColabDeck();
-  const [busy, setBusy] = useState(false);
+  const [refreshing, setBusy] = useState(false);
+  const googleLogin = useGoogleLogin();
+  const busy = refreshing || googleLogin.busy;
 
   if (!open) return null;
-
-  const handleAddAccount = async () => {
-    setBusy(true);
-    try {
-      const { state, authUrl } = await api.startOAuth();
-      window.open(authUrl, '_blank', 'noopener,noreferrer');
-      pushToast('info', '已在浏览器打开 Google 登录，请在完成授权后返回');
-
-      const poll = window.setInterval(async () => {
-        try {
-          const st = await api.getOAuthStatus(state);
-          if (st.status === 'completed') {
-            window.clearInterval(poll);
-            setBusy(false);
-            await refreshAll();
-            pushToast('success', `登录成功：${st.account?.email}`);
-          } else if (st.status === 'failed') {
-            window.clearInterval(poll);
-            setBusy(false);
-            pushToast('error', st.error || 'OAuth 登录失败');
-          }
-        } catch {
-          window.clearInterval(poll);
-          setBusy(false);
-        }
-      }, 1500);
-    } catch (err) {
-      setBusy(false);
-      pushToast('error', err instanceof Error ? err.message : '启动登录失败');
-    }
-  };
 
   const handleRefreshCcu = async () => {
     setBusy(true);
@@ -83,7 +55,7 @@ export const AccountsModal: React.FC<{ open: boolean; onClose: () => void }> = (
             <button
               type="button"
               disabled={busy}
-              onClick={() => void handleAddAccount()}
+              onClick={() => void googleLogin.login()}
               className="inline-flex items-center gap-1.5 rounded bg-blue-600 px-3 py-1.5 text-[13px] font-semibold text-white hover:bg-blue-700"
             >
               <UserPlus className="h-3.5 w-3.5" />
@@ -100,6 +72,11 @@ export const AccountsModal: React.FC<{ open: boolean; onClose: () => void }> = (
         </div>
 
         <div className="flex-1 space-y-3 overflow-y-auto bg-[#f8fafc] p-4 text-sm">
+          {googleLogin.authUrl && (
+            <p className="text-blue-700">等待 Google 授权。
+              <a className="ml-2 underline" href={googleLogin.authUrl} target="_blank" rel="noopener noreferrer">重新打开登录页</a>
+            </p>
+          )}
           {settings && !settings.colabOAuthConfigured && (
             <div className="rounded border border-blue-200 bg-blue-50 px-3 py-2 text-[13px] text-blue-900">
               点击“添加账号”即可在浏览器登录 Google，无需自行创建 OAuth 应用。

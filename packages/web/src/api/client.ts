@@ -83,14 +83,14 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({}),
     }),
-  getOAuthStatus: (state: string) =>
+  getOAuthStatus: (state: string, signal?: AbortSignal) =>
     request<{
       state: string;
       status: 'pending' | 'completed' | 'failed';
       authUrl: string;
       account?: AccountSummary;
       error?: string;
-    }>(`/api/accounts/oauth/status/${encodeURIComponent(state)}`),
+    }>(`/api/accounts/oauth/status/${encodeURIComponent(state)}`, { signal }),
   activateAccount: (id: string) =>
     request<{ accounts: AccountSummary[] }>(`/api/accounts/${encodeURIComponent(id)}/activate`, {
       method: 'POST',

@@ -66,6 +66,8 @@ cp .env.example .env
 
 **添加真实 Google 账号**：使用 `COLAB_MOCK=0` 启动后，点击“登录 Google 账号”或账号管理中的“添加账号”，在系统浏览器完成授权并返回即可，无需先在 Google Cloud Console 创建项目或填写 Client ID/Secret。Google 授权页面可能显示“Google Cloud SDK”；内置客户端与 [Google 官方 Colab CLI](https://github.com/googlecolab/google-colab-cli/blob/7370b25f953a3f9a29f925a85607359f2f05d749/src/colab_cli/oauth_config.json) 使用的公开桌面客户端相同。ColabDeck 保留本机回环回调、PKCE 与 state 校验，仅请求个人资料、邮箱和 Colab 权限。
 
+桌面版的登录、令牌刷新和 CCU 查询使用系统代理。余额来自 Colab 的会话接口；接口未返回订阅套餐时显示“套餐未知”。网络错误会有限重试并保留上次余额，登录完成不会等待余额刷新。若浏览器在 `accounts.youtube.com` 报连接错误，需要检查当前代理线路对该 Google 登录跳转域名的连通性，再点“重新打开登录页”。
+
 如需使用自己的 OAuth 应用，可同时配置上述两个变量（Desktop app 类型）；只填写其中一项会提示配置不完整。每个新登录账号会将所用客户端与令牌一起加密保存，后续修改全局客户端不影响这些账号刷新。升级前的账号会在首次刷新时沿用当前自定义配置，因此请保留原配置直到刷新完成，或重新登录账号。内置客户端的可用性受 Google 策略控制；登录被限制时可使用自定义客户端。
 
 ### 3. 启动开发或生产模式

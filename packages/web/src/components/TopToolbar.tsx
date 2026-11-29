@@ -21,6 +21,7 @@ import {
 import React, { useState } from 'react';
 import { api } from '../api/client';
 import { useColabDeck } from '../api/ColabDeckContext';
+import { useGoogleLogin } from '../api/useGoogleLogin';
 
 export const TopToolbar: React.FC<{
   showSidebar: boolean;
@@ -58,37 +59,7 @@ export const TopToolbar: React.FC<{
   } = useColabDeck();
 
   const [busyKey, setBusyKey] = useState<string | null>(null);
-
-  const handleQuickOAuth = async () => {
-    setBusyKey('oauth');
-    try {
-      const { state, authUrl } = await api.startOAuth();
-      window.open(authUrl, '_blank', 'noopener,noreferrer');
-      pushToast('info', '已在浏览器打开 Google 登录，请在完成授权后返回');
-
-      const poll = window.setInterval(async () => {
-        try {
-          const st = await api.getOAuthStatus(state);
-          if (st.status === 'completed') {
-            window.clearInterval(poll);
-            setBusyKey(null);
-            await refreshAll();
-            pushToast('success', `登录成功：${st.account?.email}`);
-          } else if (st.status === 'failed') {
-            window.clearInterval(poll);
-            setBusyKey(null);
-            pushToast('error', st.error || 'OAuth 登录失败');
-          }
-        } catch {
-          window.clearInterval(poll);
-          setBusyKey(null);
-        }
-      }, 1500);
-    } catch (err) {
-      setBusyKey(null);
-      pushToast('error', err instanceof Error ? err.message : '无法启动 OAuth 登录');
-    }
-  };
+  const googleLogin = useGoogleLogin();
 
   const handleQuickConnect = async (acc: AcceleratorModel) => {
     setBusyKey(`connect-${acc}`);
@@ -186,12 +157,12 @@ export const TopToolbar: React.FC<{
         {accounts.length === 0 ? (
           <button
             type="button"
-            disabled={busyKey === 'oauth'}
-            onClick={handleQuickOAuth}
+            disabled={googleLogin.busy}
+            onClick={() => void googleLogin.login()}
             className="inline-flex items-center gap-1.5 rounded bg-blue-600 px-3 py-1.5 text-[13px] font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
           >
             <UserPlus className="h-3.5 w-3.5" />
-            {busyKey === 'oauth' ? '等待 Google 授权...' : '登录 Google 账号'}
+            {googleLogin.busy ? '等待 Google 授权...' : '登录 Google 账号'}
           </button>
         ) : (
           <button
@@ -215,6 +186,9 @@ export const TopToolbar: React.FC<{
             )}
             <ChevronDown className="h-3.5 w-3.5 text-slate-500" />
           </button>
+        )}
+        {googleLogin.authUrl && (
+          <a className="text-blue-700 underline" href={googleLogin.authUrl} target="_blank" rel="noopener noreferrer">重新打开登录页</a>
         )}
       </div>
 

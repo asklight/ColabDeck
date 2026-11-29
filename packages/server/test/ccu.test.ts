@@ -114,6 +114,20 @@ describe('CCU refresh error visibility and recovery', () => {
     expect(getUserInfo).toHaveBeenCalledTimes(1);
   });
 
+  it('returns completed login immediately while balance refresh is pending and starts only one refresh', async () => {
+    const app = await createApp();
+    vi.spyOn(app.accounts, 'getOAuthLoginStatus').mockReturnValue({
+      state: 'test-state', status: 'completed', authUrl: 'https://accounts.google.com/', account: app.accounts.getAccount('first')!,
+    });
+    let release!: (value: CcuInfo) => void;
+    const getUserInfo = vi.spyOn(app.getAdapter(), 'getUserInfo').mockImplementation(() => new Promise(resolve => { release = resolve; }));
+    try {
+      const response = await app.fastify.inject({ method: 'GET', url: '/api/accounts/oauth/status/test-state' });
+      expect(response.json().status).toBe('completed');
+      await app.fastify.inject({ method: 'GET', url: '/api/accounts/oauth/status/test-state' });
+      expect(getUserInfo).toHaveBeenCalledTimes(1);
+    } finally { release(ccu); await app.ccuPoller.refreshAccountNow('first'); }
+  });
   it('returns partial failures, retains the last balance and clears the error on recovery', async () => {
     const app = await createApp();
     const getUserInfo = vi.spyOn(app.getAdapter(), 'getUserInfo').mockImplementation(async (id) => {
