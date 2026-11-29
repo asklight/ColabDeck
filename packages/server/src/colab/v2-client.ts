@@ -22,6 +22,20 @@ export interface ColabRuntimeRecord {
   state?: string;
 }
 
+interface TunnelProxyInfo {
+  token?: string;
+  tokenExpiresInSeconds?: number;
+  url?: string;
+}
+
+interface TunnelAssignment {
+  accelerator?: string;
+  endpoint?: string;
+  variant?: number;
+  machineShape?: number;
+  runtimeProxyInfo?: TunnelProxyInfo;
+}
+
 const ACCELERATOR_VRAM_GB: Record<AcceleratorModel, number> = {
   A100: 40,
   L4: 24,
@@ -120,6 +134,119 @@ export class ColabV2Client {
       'Content-Type': 'application/json',
       Accept: 'application/json',
     };
+  }
+
+  private tunnelHeaders(accessToken: string, extra: Record<string, string> = {}): Record<string, string> {
+    return {
+      Authorization: `Bearer ${accessToken}`,
+      'X-Colab-Client-Agent': 'colab-cli',
+      Accept: 'application/json',
+      ...extra,
+    };
+  }
+
+  private tunnelRecord(raw: TunnelAssignment, fallback: {
+    accelerator: AcceleratorModel;
+    variant: RuntimeVariant;
+    shape: RuntimeShape;
+  }): ColabRuntimeRecord {
+    const endpoint = String(raw.endpoint || '');
+    const proxy = raw.runtimeProxyInfo ?? {};
+    if (!endpoint || !proxy.url || !proxy.token) {
+      throw mapGoogleRpcError(502, 'Colab tunnel assignment returned incomplete connection information');
+    }
+    const variant = raw.variant === 2 ? 'TPU' : raw.variant === 1 ? 'GPU' : fallback.variant;
+    return {
+      id: endpoint,
+      name: `tunnel/${endpoint}`,
+      endpoint,
+      variant,
+      accelerator: normalizeAccelerator(raw.accelerator || fallback.accelerator),
+      shape: raw.machineShape === 1 ? 'SHAPE_HIGHMEM' : fallback.shape,
+      baseUrl: proxy.url.replace(/\/$/, ''),
+      proxyToken: proxy.token,
+      tokenExpiresAt: new Date(Date.now() + Math.max(60, Number(proxy.tokenExpiresInSeconds) || 3600) * 1000).toISOString(),
+    };
+  }
+
+  /**
+   * The public Runtime API currently rejects user OAuth tokens unless they
+   * carry a Cloud SDK quota project. The official Colab CLI's tunnel API uses
+   * the same OAuth token and does not require that ADC-only quota project.
+   */
+  async assignRuntimeViaTunnel(
+    accessToken: string,
+    params: { variant: RuntimeVariant; accelerator: AcceleratorModel; shape: RuntimeShape },
+  ): Promise<ColabRuntimeRecord> {
+    const nbh = `${crypto.randomUUID().replace(/-/g, '_')}${'.'.repeat(8)}`;
+    const query = new URLSearchParams({
+      nbh,
+      variant: params.variant,
+      accelerator: params.accelerator === 'CPU' ? 'NONE' : params.accelerator,
+      authuser: '0',
+    });
+    if (params.shape === 'SHAPE_HIGHMEM' && !['L4', 'V5E1', 'V28'].includes(params.accelerator)) {
+      query.set('shape', 'hm');
+    }
+    const url = `https://colab.research.google.com/tun/m/assign?${query}`;
+    const first = await fetch(url, { headers: this.tunnelHeaders(accessToken) });
+    const firstText = await first.text();
+    if (!first.ok) throw mapGoogleRpcError(first.status, firstText);
+    const firstBody = parseColabJson<Record<string, unknown>>(firstText);
+    if (firstBody.endpoint || firstBody.runtimeProxyInfo) {
+      return this.tunnelRecord(firstBody as TunnelAssignment, params);
+    }
+
+    const token = String(firstBody.token || '');
+    if (!token) throw mapGoogleRpcError(502, 'Colab tunnel assignment returned no token');
+    const assigned = await fetch(url, {
+      method: 'POST',
+      headers: this.tunnelHeaders(accessToken, {
+        'X-Goog-Colab-Token': token,
+        'Content-Type': 'application/json',
+      }),
+    });
+    const assignedText = await assigned.text();
+    if (!assigned.ok) throw mapGoogleRpcError(assigned.status, assignedText);
+    return this.tunnelRecord(parseColabJson<TunnelAssignment>(assignedText), params);
+  }
+
+  async listRuntimesViaTunnel(accessToken: string): Promise<ColabRuntimeRecord[]> {
+    const res = await fetch('https://colab.research.google.com/tun/m/assignments', {
+      headers: this.tunnelHeaders(accessToken),
+    });
+    const body = await res.text();
+    if (!res.ok) throw mapGoogleRpcError(res.status, body);
+    const parsed = parseColabJson<{ assignments?: TunnelAssignment[] }>(body);
+    return (parsed.assignments ?? []).map((raw) => this.tunnelRecord(raw, {
+      accelerator: normalizeAccelerator(raw.accelerator),
+      variant: raw.variant === 2 ? 'TPU' : raw.variant === 1 ? 'GPU' : 'DEFAULT',
+      shape: raw.machineShape === 1 ? 'SHAPE_HIGHMEM' : 'SHAPE_STANDARD',
+    }));
+  }
+
+  async refreshRuntimeViaTunnel(accessToken: string, runtimeId: string): Promise<ColabRuntimeRecord> {
+    const runtimes = await this.listRuntimesViaTunnel(accessToken);
+    const runtime = runtimes.find((item) => item.id === runtimeId || item.endpoint === runtimeId);
+    if (!runtime) throw mapGoogleRpcError(404, `Runtime ${runtimeId} not found`);
+    return runtime;
+  }
+
+  async deleteRuntimeViaTunnel(accessToken: string, runtimeNameOrId: string): Promise<void> {
+    const url = `https://colab.research.google.com/tun/m/unassign/${encodeURIComponent(stripRuntimePrefix(runtimeNameOrId))}`;
+    const tokenRes = await fetch(url, { headers: this.tunnelHeaders(accessToken) });
+    const tokenText = await tokenRes.text();
+    if (!tokenRes.ok) throw mapGoogleRpcError(tokenRes.status, tokenText);
+    const token = String(parseColabJson<{ token?: string }>(tokenText).token || '');
+    if (!token) throw mapGoogleRpcError(502, 'Colab tunnel release returned no token');
+    const released = await fetch(url, {
+      method: 'POST',
+      headers: this.tunnelHeaders(accessToken, {
+        'X-Goog-Colab-Token': token,
+        'Content-Type': 'application/json',
+      }),
+    });
+    if (!released.ok) throw mapGoogleRpcError(released.status, await released.text());
   }
 
   async listRuntimeSpecs(accessToken: string): Promise<RuntimeSpecInfo[]> {

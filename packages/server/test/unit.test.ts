@@ -829,6 +829,47 @@ describe('Live production defaults & Colab v1/v2 wire protocol', () => {
       await new Promise<void>((resolve) => srv.close(() => resolve()));
     }
   });
+
+  it('falls back to the OAuth tunnel assignment flow without ADC quota-project credentials', async () => {
+    const requests: Array<{ url: string; method: string; headers: Headers }> = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      const headers = new Headers(init?.headers);
+      requests.push({ url, method: init?.method ?? 'GET', headers });
+      if (url.includes('/tun/m/assign?')) {
+        if ((init?.method ?? 'GET') === 'GET') {
+          return Response.json({ acc: 'T4', nbh: 'test', token: 'xsrf-token', variant: 'GPU' });
+        }
+        return Response.json({
+          accelerator: 'T4',
+          endpoint: 'm-tunnel-t4',
+          variant: 1,
+          machineShape: 0,
+          runtimeProxyInfo: {
+            token: 'proxy-tunnel-token',
+            tokenExpiresInSeconds: 600,
+            url: 'https://m-tunnel-t4.colab.googleusercontent.com/',
+          },
+        });
+      }
+      throw new Error(`Unexpected request ${url}`);
+    });
+
+    const v2 = new ColabV2Client();
+    const runtime = await v2.assignRuntimeViaTunnel('oauth-token', {
+      variant: 'GPU',
+      accelerator: 'T4',
+      shape: 'SHAPE_STANDARD',
+    });
+
+    expect(runtime.id).toBe('m-tunnel-t4');
+    expect(runtime.accelerator).toBe('T4');
+    expect(runtime.proxyToken).toBe('proxy-tunnel-token');
+    expect(requests).toHaveLength(2);
+    expect(requests[0].headers.get('authorization')).toBe('Bearer oauth-token');
+    expect(requests[0].headers.get('x-colab-client-agent')).toBe('colab-cli');
+    expect(requests[1].headers.get('x-goog-colab-token')).toBe('xsrf-token');
+  });
 });
 
 describe('POSIX tar-archive utility', () => {
