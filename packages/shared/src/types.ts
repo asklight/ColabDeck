@@ -80,6 +80,7 @@ export interface RuntimeInstance {
   tokenExpiresAt: string;
   driveMounted: boolean;
   driveMountMethod?: DriveMountMethod;
+  driveMountTimings?: DriveMountTimings;
   workspaceReady?: boolean;
   workspacePhase?: 'connected' | 'mounting' | 'auth_required' | 'restoring' | 'verifying' | 'ready' | 'failed' | 'cancelled';
   workspaceError?: string;

@@ -170,7 +170,16 @@ export const MonitorSidebar: React.FC = () => {
               >
                 <HardDrive className="h-3.5 w-3.5" />
                 {selectedRuntime.driveMounted ? 'Drive 已核验' : 'Drive 未就绪'} · {selectedRuntime.workspaceReady ? '工作区已核验' : (selectedRuntime.workspacePhase ?? '等待准备')}
+                {selectedRuntime.driveMountMethod && <span> · {selectedRuntime.driveMountMethod}</span>}
               </span>
+              {selectedRuntime.driveMountTimings && (
+                <div className="mt-1 text-xs text-slate-500">
+                  挂载 {(selectedRuntime.driveMountTimings.totalMs / 1000).toFixed(1)} 秒
+                  {selectedRuntime.driveMountTimings.prepMs !== undefined && (
+                    <span> · 准备 {selectedRuntime.driveMountTimings.prepMs} ms · 挂载 {selectedRuntime.driveMountTimings.mountMs} ms · 工作区 {selectedRuntime.driveMountTimings.workspaceMs} ms</span>
+                  )}
+                </div>
+              )}
             </div>
           </div>
 

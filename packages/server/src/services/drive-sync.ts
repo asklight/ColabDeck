@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type {
   DriveChannel,
+  DriveMountMethod,
+  DriveMountTimings,
   DriveEntry,
   TransferTask,
 } from '@colab-deck/shared';
@@ -35,7 +37,17 @@ function isTerminalStatus(status: TransferTask['status']): boolean {
   );
 }
 
+interface MountDetails {
+  method?: DriveMountMethod;
+  durationMs?: number;
+  timings?: DriveMountTimings;
+  fallbackFromRclone?: boolean;
+  fallbackReason?: string;
+}
+type MountResult = MountDetails & { status: 'mounted' | 'auth_required'; consentUrl?: string };
+
 export class DriveSyncService {
+  private readonly mountDetails = new Map<string, MountDetails>();
   private readonly getAdapter: () => ColabBackendAdapter;
   private readonly runtimeService: RuntimeService;
   private readonly eventBus: EventBus;
@@ -46,7 +58,7 @@ export class DriveSyncService {
   >();
   private readonly inFlightMounts = new Map<
     string,
-    Promise<{ status: 'mounted' | 'auth_required'; consentUrl?: string }>
+    Promise<MountResult>
   >();
   private readonly pendingConsentUrls = new Map<string, string>();
   private readonly mountGeneration = new Map<string, number>();
@@ -65,13 +77,14 @@ export class DriveSyncService {
     this.runtimeService = deps.runtimeService;
     this.eventBus = deps.eventBus;
     this.onWorkspaceReady = deps.onWorkspaceReady;
-    this.mountTimeoutMs = deps.mountTimeoutMs ?? 215000;
+    this.mountTimeoutMs = deps.mountTimeoutMs ?? 340000;
     this.eventBus.subscribe((event) => {
       if (event.type === 'runtime.preempted') {
         this.mountGeneration.set(
           event.notice.runtimeId,
           (this.mountGeneration.get(event.notice.runtimeId) ?? 0) + 1,
         );
+        this.mountDetails.delete(event.notice.runtimeId);
         this.pendingConsentUrls.delete(event.notice.runtimeId);
         this.inFlightMounts.delete(event.notice.runtimeId);
       }
@@ -114,6 +127,7 @@ export class DriveSyncService {
     return [...this.pendingConsentUrls].map(([runtimeId, consentUrl]) => ({
       runtimeId,
       consentUrl,
+      ...this.mountDetails.get(runtimeId),
     }));
   }
 
@@ -133,7 +147,7 @@ export class DriveSyncService {
 
   async mountDrive(
     runtimeId: string,
-  ): Promise<{ status: 'mounted' | 'auth_required'; consentUrl?: string }> {
+  ): Promise<MountResult> {
     const rt = this.runtimeService.getRuntime(runtimeId);
     if (!rt) throw new Error('Runtime not found');
     if (rt.status !== 'connected') throw new Error('Runtime is unavailable or releasing');
@@ -142,7 +156,7 @@ export class DriveSyncService {
     if (rt.driveMounted && rt.workspaceReady) {
       try {
         await this.verifyReady(runtimeId);
-        return { status: 'mounted' };
+        return { status: 'mounted', ...this.mountDetails.get(runtimeId) };
       } catch {
         this.runtimeService.setDriveMounted(runtimeId, false, false);
       }
@@ -154,10 +168,13 @@ export class DriveSyncService {
         type: 'drive.auth_required',
         runtimeId,
         consentUrl: cachedConsent,
+        ...this.mountDetails.get(runtimeId),
       });
-      return { status: 'auth_required', consentUrl: cachedConsent };
+      return { status: 'auth_required', consentUrl: cachedConsent, ...this.mountDetails.get(runtimeId) };
     }
 
+    const details: MountDetails = {};
+    this.mountDetails.set(runtimeId, details);
     this.runtimeService.setWorkspacePhase(runtimeId, 'mounting');
     const generation = (this.mountGeneration.get(runtimeId) ?? 0) + 1;
     this.mountGeneration.set(runtimeId, generation);
@@ -176,9 +193,10 @@ export class DriveSyncService {
       const result = await this.withMountDeadline(
         runtimeId,
         this.getAdapter().mountDrive(runtimeId, {
-          onAuthRequired: (url) => {
+          onAuthRequired: (url, meta) => {
             if (!current()) return;
             this.runtimeService.setWorkspacePhase(runtimeId, 'auth_required');
+            Object.assign(details, meta);
             const isNewRequest = !consentUrl && Boolean(url);
             consentUrl = url;
             this.pendingConsentUrls.set(runtimeId, url);
@@ -187,12 +205,14 @@ export class DriveSyncService {
               runtimeId,
               consentUrl: url,
               isNewRequest,
+              ...details,
             });
           },
-          onMounted: () => {
+          onMounted: (method, durationMs, timings) => {
             if (!current()) return;
             this.pendingConsentUrls.delete(runtimeId);
-            this.runtimeService.setDriveMounted(runtimeId, true, false);
+            Object.assign(details, { method, durationMs, timings });
+            this.runtimeService.setDriveMounted(runtimeId, true, false, method, timings);
             this.runtimeService.setWorkspacePhase(runtimeId, 'verifying');
           },
           onCancelled: () => {
@@ -223,7 +243,7 @@ export class DriveSyncService {
       );
       if (!current()) throw new Error('Workspace preparation cancelled');
       if (result === 'mounted') await this.verifyReady(runtimeId);
-      return { status: result, consentUrl };
+      return { status: result, consentUrl, ...details };
     })()
       .catch((error) => {
         const message = error instanceof Error ? error.message : String(error);
@@ -246,6 +266,28 @@ export class DriveSyncService {
 
     this.inFlightMounts.set(runtimeId, flight);
     return flight;
+  }
+
+  isMounting(runtimeId: string): boolean {
+    return this.inFlightMounts.has(runtimeId);
+  }
+
+  async waitForAutoMount(runtimeId: string, timeoutMs = 45_000) {
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      return await Promise.race([
+        this.mountDrive(runtimeId),
+        new Promise<{ status: 'timeout' }>(resolve => {
+          timer = setTimeout(() => resolve({ status: 'timeout' }), timeoutMs);
+          timer.unref?.();
+        }),
+      ]);
+    } catch {
+      // Allocation succeeded even when the mount failed. Return the instance for recovery.
+      return { status: 'failed' as const };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   async autoMountWorkspace(runtimeId: string): Promise<void> {
@@ -283,6 +325,7 @@ export class DriveSyncService {
       runtimeId,
       mounted: true,
       status: 'mounted',
+      ...this.mountDetails.get(runtimeId),
     });
     this.onWorkspaceReady?.(runtimeId);
   }

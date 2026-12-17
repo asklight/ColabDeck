@@ -672,11 +672,16 @@ export class RuntimeService {
     this.eventBus.emit({ type: 'runtime.preempted', notice });
   }
 
-  setDriveMounted(runtimeId: string, mounted: boolean, workspaceReady = mounted): void {
+  setDriveMounted(
+    runtimeId: string, mounted: boolean, workspaceReady = mounted,
+    method?: RuntimeInstance['driveMountMethod'], timings?: RuntimeInstance['driveMountTimings'],
+  ): void {
     const rt = this.managedRuntimes.get(runtimeId) ?? this.externalRuntimes.get(runtimeId);
     if (!rt) return;
     rt.driveMounted = mounted;
     rt.workspaceReady = workspaceReady;
+    rt.driveMountMethod = mounted ? method ?? rt.driveMountMethod : undefined;
+    rt.driveMountTimings = mounted ? timings ?? rt.driveMountTimings : undefined;
     if (this.managedRuntimes.has(runtimeId)) {
       this.db.updateRuntimeDriveMounted(runtimeId, mounted);
     }

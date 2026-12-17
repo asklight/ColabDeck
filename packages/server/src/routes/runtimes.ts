@@ -27,13 +27,10 @@ export function registerRuntimeRoutes(fastify: FastifyInstance, ctx: AppContext)
   fastify.post('/api/runtimes/connect', async (req) => {
     const input = ConnectRuntimeSchema.parse(req.body ?? {});
     const runtime = await ctx.runtimeService.connectRuntime(input);
-    if (ctx.runtimeService.isBackgroundEnabled()) {
-      void ctx.telemetryService
-        .fetchNow(runtime.id, 'baseline')
-        .then(() => ctx.telemetryService.fetchNow(runtime.id, 'deep'))
-        .catch(() => undefined);
-    }
-    return { runtime };
+    const mount = input.waitForDriveMount && ctx.driveCredentials.hasCredentialForAccount(runtime.accountId)
+      ? await ctx.driveSync.waitForAutoMount(runtime.id, input.driveMountWaitTimeoutMs)
+      : undefined;
+    return { runtime: ctx.runtimeService.getRuntime(runtime.id) ?? runtime, mount };
   });
 
   fastify.post<{ Params: { id: string } }>(
@@ -81,7 +78,7 @@ export function registerRuntimeRoutes(fastify: FastifyInstance, ctx: AppContext)
   }>('/api/runtimes/:id/telemetry', async (req) => {
     const forceFresh = req.query.fresh === '1' || !ctx.telemetryService.getLatest(req.params.id);
     const latest = forceFresh
-      ? await ctx.telemetryService.fetchNow(req.params.id, req.query.mode ?? 'deep')
+      ? await ctx.telemetryService.fetchNow(req.params.id, req.query.mode ?? (ctx.driveSync.isMounting(req.params.id) ? 'baseline' : 'deep'))
       : ctx.telemetryService.getLatest(req.params.id)!;
     const history = ctx.telemetryService.getHistory(req.params.id);
     return { latest, history };
