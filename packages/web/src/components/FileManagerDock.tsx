@@ -259,7 +259,9 @@ function phaseLabel(task: TransferTask): string {
   }
 }
 
-export const FileManagerDock: React.FC = () => {
+export const FileManagerDock: React.FC<{
+  onOpenDriveSetup?: (accountId?: string | null) => void;
+}> = ({ onOpenDriveSetup }) => {
   const {
     selectedRuntime,
     setPendingDriveAuth,
@@ -783,12 +785,19 @@ export const FileManagerDock: React.FC = () => {
     try {
       const res = await api.mountDrive(selectedRuntimeId);
       if (res.status === 'mounted') {
-        pushToast('success', 'Google Drive 已挂载到 /content/drive');
+        pushToast(
+          'success',
+          res.method === 'rclone'
+            ? 'Google Drive 已通过 rclone 自动挂载到 /content/drive'
+            : 'Google Drive 已挂载到 /content/drive',
+        );
         await loadFiles();
       } else if (res.status === 'auth_required' && res.consentUrl) {
         setPendingDriveAuth({
           runtimeId: selectedRuntimeId,
           consentUrl: res.consentUrl,
+          fallbackFromRclone: res.fallbackFromRclone,
+          fallbackReason: res.fallbackReason,
         });
       }
     } catch (err) {
@@ -1573,15 +1582,26 @@ export const FileManagerDock: React.FC = () => {
                 ? '当前正在等待挂载 Google Drive，/content/workspace 将直接软链至 Google Drive/ColabDeck/workspace，训练模型与脚本重启/断线均不会丢失。'
                 : '当前实例尚未挂载 Google Drive（/content/drive）'}
             </p>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void handleMountDrive()}
-              className="mt-3 inline-flex items-center gap-1.5 rounded bg-emerald-600 px-3.5 py-2 text-[13px] font-semibold text-white hover:bg-emerald-700"
-            >
-              <HardDrive className="h-4 w-4" />
-              一键挂载 Drive &amp; 初始化持久工作区 (dfs_ephemeral)
-            </button>
+            <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleMountDrive()}
+                className="inline-flex items-center gap-1.5 rounded bg-emerald-600 px-3.5 py-2 text-[13px] font-semibold text-white hover:bg-emerald-700"
+              >
+                <HardDrive className="h-4 w-4" />
+                一键挂载 Drive &amp; 初始化持久工作区
+              </button>
+              {onOpenDriveSetup && (
+                <button
+                  type="button"
+                  onClick={() => onOpenDriveSetup(selectedRuntime?.accountId ?? null)}
+                  className="inline-flex items-center gap-1.5 rounded border border-slate-300 bg-white px-3 py-2 text-[13px] font-medium text-slate-700 hover:border-blue-500 hover:bg-blue-50"
+                >
+                  配置云盘自动挂载（免每次授权）
+                </button>
+              )}
+            </div>
           </div>
         ) : (
           <table className="w-full select-none text-left text-[13px]">

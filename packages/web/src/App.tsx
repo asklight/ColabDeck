@@ -8,8 +8,8 @@ import { LaunchModal } from './components/LaunchModal';
 import { LedgerModal } from './components/LedgerModal';
 import { MonitorSidebar } from './components/MonitorSidebar';
 import { TerminalWorkspace } from './components/TerminalWorkspace';
-import { TopToolbar } from './components/TopToolbar';
 import { ProjectsPanel } from './components/ProjectsPanel';
+import { TopToolbar } from './components/TopToolbar';
 
 const Workbench: React.FC = () => {
   const { toasts, dismissToast } = useColabDeck();
@@ -21,9 +21,17 @@ const Workbench: React.FC = () => {
   const [dragging, setDragging] = useState<'col' | 'row' | null>(null);
 
   const [accountsOpen, setAccountsOpen] = useState(false);
+  const [driveSetupTargetAccountId, setDriveSetupTargetAccountId] = useState<
+    string | null | undefined
+  >(undefined);
   const [ledgerOpen, setLedgerOpen] = useState(false);
-  const [launchOpen, setLaunchOpen] = useState(false);
   const [projectsOpen, setProjectsOpen] = useState(false);
+  const [launchOpen, setLaunchOpen] = useState(false);
+
+  const openDriveSetup = (accountId: string | null = null) => {
+    setDriveSetupTargetAccountId(accountId);
+    setAccountsOpen(true);
+  };
 
   useEffect(() => {
     if (!dragging) return;
@@ -63,8 +71,8 @@ const Workbench: React.FC = () => {
         onToggleFiles={() => setShowFiles((v) => !v)}
         onOpenAccounts={() => setAccountsOpen(true)}
         onOpenLedger={() => setLedgerOpen(true)}
-        onOpenLaunch={() => setLaunchOpen(true)}
         onOpenProjects={() => setProjectsOpen(true)}
+        onOpenLaunch={() => setLaunchOpen(true)}
       />
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -94,7 +102,7 @@ const Workbench: React.FC = () => {
                 className="h-1 shrink-0 cursor-row-resize bg-[#d8dee9] transition-colors hover:bg-blue-500"
               />
               <div style={{ height: filesHeight }} className="w-full shrink-0 overflow-hidden">
-                <FileManagerDock />
+                <FileManagerDock onOpenDriveSetup={openDriveSetup} />
               </div>
             </>
           )}
@@ -110,11 +118,16 @@ const Workbench: React.FC = () => {
         />
       )}
 
-      <AccountsModal open={accountsOpen} onClose={() => setAccountsOpen(false)} />
+      <AccountsModal
+        open={accountsOpen}
+        onClose={() => setAccountsOpen(false)}
+        initialDriveTargetAccountId={driveSetupTargetAccountId}
+        onConsumeDriveTarget={() => setDriveSetupTargetAccountId(undefined)}
+      />
       <LedgerModal open={ledgerOpen} onClose={() => setLedgerOpen(false)} />
       <LaunchModal open={launchOpen} onClose={() => setLaunchOpen(false)} />
-      <DriveConsentModal />
       <ProjectsPanel open={projectsOpen} onClose={() => setProjectsOpen(false)} />
+      <DriveConsentModal onOpenDriveSetup={openDriveSetup} />
 
       {/* Toast Stack */}
       <div className="fixed bottom-4 right-4 z-50 space-y-2">
