@@ -1,3 +1,4 @@
+import { mountScript, type RcloneMountResult } from './rclone-mount.js';
 import crypto from 'node:crypto';
 import type { CudaProcessInfo, GpuDeviceMetrics } from '@colab-deck/shared';
 import WebSocket from 'ws';
@@ -809,6 +810,14 @@ print(json.dumps({"ok": bool(_colabdeck_setup_workspace())}))
     } catch {
       return false;
     }
+  }
+
+  async mountDriveWithRclone(ini: string, binding: string): Promise<RcloneMountResult> {
+    const marker = '__COLABDECK_RCLONE_MOUNT__:';
+    const result = await this.executePython(mountScript(ini, binding), { timeoutMs: 120_000 });
+    const line = result.stdout.split(/\r?\n/).reverse().find(item => item.startsWith(marker));
+    if (result.error || !line) throw new Error('Cannot confirm rclone mount state');
+    return JSON.parse(line.slice(marker.length)) as RcloneMountResult;
   }
 
   async touchKeepAlive(): Promise<void> {
