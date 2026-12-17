@@ -104,14 +104,7 @@ export class DriveCredentialManager {
     const trimmedCid = input.clientId?.trim();
     const trimmedSecret = input.clientSecret?.trim();
     if (Boolean(trimmedCid) !== Boolean(trimmedSecret)) {
-      const current = this.db.getOAuthSecrets();
-      if (!current.driveClientId || !current.driveClientSecret) {
-        throw new ColabApiError(
-          'VALIDATION_ERROR',
-          'Google Drive OAuth Client ID 与 Client Secret 必须成对填写',
-          400,
-        );
-      }
+      throw new ColabApiError('VALIDATION_ERROR', 'Google Drive OAuth Client ID 与 Client Secret 必须成对填写', 400);
     }
     if (trimmedCid && trimmedSecret) {
       this.db.updateSettings({
@@ -358,7 +351,7 @@ export class DriveCredentialManager {
           return existingFlight;
         }
 
-        const flight = (async (): Promise<ResolvedMountCredential> => {
+        const flight = Promise.resolve().then(async (): Promise<ResolvedMountCredential> => {
           try {
             const nextTokens = await this.refreshTokensFn({
               clientId: payload.clientId!,
@@ -375,6 +368,9 @@ export class DriveCredentialManager {
               rootFolderId: payload.rootFolderId,
               teamDrive: payload.teamDrive,
             });
+            if (this.db.getDriveCredentialSummary(summary.id)?.updatedAt !== summary.updatedAt) {
+              throw new Error('Drive binding changed');
+            }
             this.db.updateDriveCredentialPayload(summary.id, {
               ...payload,
               rcloneSectionIni,
@@ -388,6 +384,7 @@ export class DriveCredentialManager {
               rcloneIni: rcloneSectionIni,
             };
           } catch (err) {
+            if (this.db.getDriveCredentialSummary(summary.id)?.updatedAt !== summary.updatedAt) throw err;
             if (isInvalidGrantError(err)) {
               const reason = 'Google Drive OAuth 授权已过期或被撤销 (invalid_grant)，请重新授权';
               this.markCredentialError(summary.id, reason);
@@ -404,7 +401,7 @@ export class DriveCredentialManager {
           } finally {
             this.refreshInFlight.delete(summary.id);
           }
-        })();
+        });
 
         this.refreshInFlight.set(summary.id, flight);
         return flight;

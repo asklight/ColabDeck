@@ -522,6 +522,10 @@ export class LiveColabAdapter implements ColabBackendAdapter {
           if (this.db.getManagedRuntimeRow(runtimeId)?.account_id !== accountId) {
             throw new Error('Runtime ownership changed during mount');
           }
+          const binding = this.db.resolveDriveCredentialForAccount(accountId);
+          if (!binding || binding.summary.id !== resolved.credentialId || binding.payload.rcloneSectionIni !== resolved.rcloneIni) {
+            throw new Error('Drive binding changed during mount');
+          }
           this.rcloneSessions.add(runtimeId);
           const result = await kernel.mountDriveWithRclone(resolved.rcloneIni, resolved.credentialId);
           if (result.ok) {

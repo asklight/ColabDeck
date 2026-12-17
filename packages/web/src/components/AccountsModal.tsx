@@ -31,7 +31,7 @@ export const AccountsModal: React.FC<{
   const busy = refreshing || googleLogin.busy;
 
   const [driveTab, setDriveTab] = useState<'rclone' | 'oauth'>('rclone');
-  const [targetAccountId, setTargetAccountId] = useState<string>('__global__');
+  const [targetAccountId, setTargetAccountId] = useState<string>('');
   const [credLabel, setCredLabel] = useState('');
   const [setAsDefault, setSetAsDefault] = useState(false);
   const [rcloneConfigText, setRcloneConfigText] = useState('');
@@ -59,7 +59,7 @@ export const AccountsModal: React.FC<{
 
   useEffect(() => {
     if (!open || initialDriveTargetAccountId === undefined) return;
-    setTargetAccountId(initialDriveTargetAccountId ?? '__global__');
+    setTargetAccountId(initialDriveTargetAccountId ?? '');
     setSetAsDefault(false);
     const raf = window.requestAnimationFrame(() => {
       onConsumeDriveTarget?.();
@@ -73,7 +73,7 @@ export const AccountsModal: React.FC<{
   const defaultCred = driveCredentials.find((c) => c.isDefault) ?? null;
 
   const focusDriveConfigFor = (accountId: string | null) => {
-    setTargetAccountId(accountId ?? '__global__');
+    setTargetAccountId(accountId ?? '');
     setSetAsDefault(false);
     driveSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
@@ -112,6 +112,16 @@ export const AccountsModal: React.FC<{
     }
   };
 
+  const confirmScope = () => {
+    if (!targetAccountId) {
+      pushToast('warning', '请先选择绑定的算力账号或全局共享范围');
+      return false;
+    }
+    const scope = targetAccountId === '__global__' || setAsDefault
+      ? '所有未单独绑定的账号将共用此云盘。' : '仅绑定选中的账号。';
+    return window.confirm(scope + '自动挂载会把 Drive 凭据发送到受管实例，仅在信任运行代码时启用。继续吗？');
+  };
+
   const handleImportRclone = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!rcloneConfigText.trim()) {
@@ -121,11 +131,7 @@ export const AccountsModal: React.FC<{
     setDriveBusy(true);
     try {
       const scopedAccountId = targetAccountId === '__global__' ? null : targetAccountId;
-      if (!window.confirm((scopedAccountId && !setAsDefault ? '仅绑定选中的账号。' : '所有未单独绑定的账号将共用此云盘。') +
-        '自动挂载会将 Drive 凭据发送到新建的受管实例。仅在信任运行代码时启用。继续吗？')) {
-        setDriveBusy(false);
-        return;
-      }
+      if (!confirmScope()) return;
       await api.importDriveRclone({
         accountId: scopedAccountId,
         label: credLabel.trim() || undefined,
@@ -150,8 +156,7 @@ export const AccountsModal: React.FC<{
     setDriveBusy(true);
     try {
       const scopedAccountId = targetAccountId === '__global__' ? null : targetAccountId;
-      if (!window.confirm((scopedAccountId && !setAsDefault ? '仅绑定选中的账号。' : '所有未单独绑定的账号将共用此云盘。') +
-        '自动挂载会将 Drive 凭据发送到新建的受管实例。仅在信任运行代码时启用。继续吗？')) {
+      if (!confirmScope()) {
         setDriveBusy(false);
         return;
       }
@@ -227,10 +232,10 @@ export const AccountsModal: React.FC<{
     }
   };
 
-  const handleSetDefaultCred = async (id: string) => {
+  const handleSetDefaultCred = async (id: string, isDefault: boolean) => {
     try {
-      if (!window.confirm('让所有未单独绑定的账号共用此云盘？')) return;
-      await api.updateDriveCredential(id, { isDefault: true });
+      if (isDefault && !window.confirm('让所有未单独绑定的账号共用此云盘？')) return;
+      await api.updateDriveCredential(id, { isDefault });
       await refreshAll();
       pushToast('success', '已更新全局默认云盘凭据');
     } catch (err) {
@@ -240,6 +245,7 @@ export const AccountsModal: React.FC<{
 
   const handleDeleteCred = async (id: string) => {
     try {
+      if (!window.confirm('删除本机保存的云盘凭据？已挂载的实例不会自动断开。')) return;
       await api.deleteDriveCredential(id);
       await refreshAll();
       pushToast('info', '已删除云盘凭据');
@@ -570,7 +576,7 @@ export const AccountsModal: React.FC<{
                           )}
                         </div>
                         <div className="mt-0.5 truncate text-xs text-slate-600">
-                          作用范围：{ownerAcct ? `绑定账号 ${ownerAcct.email}` : '仅全局默认（所有未单独配置账号共用）'}
+                          作用范围：{ownerAcct ? `绑定账号 ${ownerAcct.email}` : cred.isDefault ? '未单独配置的账号共用' : '未启用共享'}
                           {cred.driveEmail ? ` · 云盘邮箱：${cred.driveEmail}` : ''}
                         </div>
                         {cred.statusMessage && (
@@ -579,15 +585,13 @@ export const AccountsModal: React.FC<{
                       </div>
 
                       <div className="flex shrink-0 items-center gap-1.5">
-                        {!cred.isDefault && (
                           <button
                             type="button"
-                            onClick={() => void handleSetDefaultCred(cred.id)}
+                            onClick={() => void handleSetDefaultCred(cred.id, !cred.isDefault)}
                             className="rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-700 hover:border-blue-500 hover:bg-blue-50"
                           >
-                            设为全局默认
+                            {cred.isDefault ? '取消全局共享' : '设为全局默认'}
                           </button>
-                        )}
                         <button
                           type="button"
                           title="删除此凭据"
@@ -613,7 +617,8 @@ export const AccountsModal: React.FC<{
                     onChange={(e) => { setTargetAccountId(e.target.value); setSetAsDefault(false); }}
                     className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-[13px] text-slate-900 focus:border-blue-500 focus:outline-none"
                   >
-                    <option value="__global__">设为全局通用主云盘（所有未单独配置账号复用）</option>
+                    <option value="" disabled>请选择绑定范围</option>
+                    <option value="__global__">全局共享给未单独配置的账号</option>
                     {accounts.map((a) => (
                       <option key={a.id} value={a.id}>
                         仅绑定账号：{a.email}
@@ -680,7 +685,7 @@ export const AccountsModal: React.FC<{
                       rclone authorize "drive"
                     </code>{' '}
                     完成一次浏览器授权，把输出的 JSON（含 <code className="font-mono">refresh_token</code>）或整段{' '}
-                    <code className="font-mono">rclone.conf</code> 粘贴到下方即可永久自动挂载：
+                    <code className="font-mono">rclone.conf</code> 粘贴到下方，授权有效期间可自动挂载。
                   </div>
                   <textarea
                     rows={4}
