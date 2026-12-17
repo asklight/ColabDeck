@@ -1,3 +1,5 @@
+import type { DriveCredentialManager } from '../auth/drive-credentials.js';
+import type { DriveMountMethod, DriveMountTimings } from '@colab-deck/shared';
 import { RCLONE_COMMON, RCLONE_FLUSH } from './rclone-mount.js';
 import crypto from 'node:crypto';
 import path from 'node:path';
@@ -41,8 +43,11 @@ export interface DiscoveredRuntimeRecord extends ColabRuntimeRecord {
 }
 
 export interface DriveMountCallbacks {
-  onAuthRequired: (consentUrl: string) => void;
-  onMounted: () => void;
+  onAuthRequired: (
+    consentUrl: string,
+    meta?: { fallbackFromRclone?: boolean; fallbackReason?: string },
+  ) => void;
+  onMounted: (method?: DriveMountMethod, durationMs?: number, timings?: DriveMountTimings) => void;
   onCancelled: () => void;
   onError: (message: string) => void;
 }
@@ -208,6 +213,8 @@ export class LiveColabAdapter implements ColabBackendAdapter {
   private readonly v2: ColabV2Client;
   private readonly proxy: RuntimeProxyClient;
   private readonly kernels: HelperKernelManager;
+  private readonly driveCredentials?: DriveCredentialManager;
+  private readonly rcloneSessions = new Set<string>();
   private readonly pendingDriveMounts = new Map<string, PendingLiveDriveMount>();
   private runtimeAuthResolver?: (runtimeId: string) => {
     accountId: string;
@@ -223,6 +230,7 @@ export class LiveColabAdapter implements ColabBackendAdapter {
     v2: ColabV2Client;
     proxy: RuntimeProxyClient;
     kernels: HelperKernelManager;
+    driveCredentials?: DriveCredentialManager;
   }) {
     this.db = deps.db;
     this.accounts = deps.accounts;
@@ -230,6 +238,7 @@ export class LiveColabAdapter implements ColabBackendAdapter {
     this.v2 = deps.v2;
     this.proxy = deps.proxy;
     this.kernels = deps.kernels;
+    this.driveCredentials = deps.driveCredentials;
   }
 
   setRuntimeAuthResolver(
@@ -379,6 +388,7 @@ export class LiveColabAdapter implements ColabBackendAdapter {
     proxyContext?: { baseUrl: string; proxyToken: string },
   ): Promise<void> {
     const token = await this.getRuntimeAccessToken(accountId);
+    this.rcloneSessions.delete(runtimeId);
     await this.kernels.close(runtimeId);
     const endpoint = this.db.getManagedRuntimeRow(runtimeId)?.endpoint
       || this.runtimeAuthResolver?.(runtimeId)?.endpoint;
@@ -494,9 +504,49 @@ export class LiveColabAdapter implements ColabBackendAdapter {
   ): Promise<'mounted' | 'auth_required'> {
     const { accountId, endpoint, baseUrl, proxyToken } = this.getRuntimeProxyAuth(runtimeId);
     const kernel = this.kernels.getOrCreate(runtimeId, baseUrl, proxyToken);
+    const started = Date.now();
+    const unlock = kernel.acquirePriorityLock?.() ?? (() => {});
+    let fallbackReason: string | undefined;
+    try {
+      // Only instances provisioned by this installation may receive a reusable token.
+      const row = this.db.getManagedRuntimeRow(runtimeId);
+      if (this.driveCredentials && row && row.account_id === accountId) {
+        const [resolved] = await Promise.all([
+          this.driveCredentials.resolveForMount(accountId).catch(() => {
+            fallbackReason = '云盘凭据不可用，请检查绑定或重新授权';
+            return null;
+          }),
+          kernel.ensureConnected?.(),
+        ]);
+        if (resolved) {
+          if (this.db.getManagedRuntimeRow(runtimeId)?.account_id !== accountId) {
+            throw new Error('Runtime ownership changed during mount');
+          }
+          this.rcloneSessions.add(runtimeId);
+          const result = await kernel.mountDriveWithRclone(resolved.rcloneIni, resolved.credentialId);
+          if (result.ok) {
+            const totalMs = Date.now() - started;
+            const timings = { ...result.timingsMs, totalMs, kernelMs: Math.max(0, totalMs - result.timingsMs.totalMs) };
+            callbacks.onMounted(result.method, totalMs, timings);
+            return 'mounted';
+          }
+          if (result.blocked) throw new Error('无法安全切换挂载方式，已保留工作区和实例。' + result.code);
+          this.rcloneSessions.delete(runtimeId);
+          fallbackReason = 'rclone 挂载失败（' + result.code + '），已切换至官方授权';
+          if (result.code === 'INVALID_GRANT') {
+            this.driveCredentials.markCredentialError(resolved.credentialId, fallbackReason);
+          }
+        }
+      }
+    } finally {
+      unlock();
+    }
+
+    const authMeta = fallbackReason ? { fallbackFromRclone: true, fallbackReason } : undefined;
     const mountScript = [
       'import os',
       'from google.colab import drive',
+      'if os.path.ismount("/content/drive/MyDrive"): raise RuntimeError("Another Drive is mounted")',
       'drive.mount("/content/drive", force_remount=False, timeout_ms=180000)',
       PERSISTENT_WORKSPACE_SETUP_PY,
       'print("WS_READY" if _colabdeck_setup_workspace() else "WS_SKIP")',
@@ -541,7 +591,7 @@ export class LiveColabAdapter implements ColabBackendAdapter {
                     callbacks,
                     completionPromise,
                   });
-                  callbacks.onAuthRequired(propagated.consentUrl || '');
+                  callbacks.onAuthRequired(propagated.consentUrl || '', authMeta);
                   if (!settled) {
                     settled = true;
                     resolve('auth_required');
@@ -560,7 +610,7 @@ export class LiveColabAdapter implements ColabBackendAdapter {
                 callbacks,
                 completionPromise,
               });
-              callbacks.onAuthRequired(prop.consentUrl || '');
+              callbacks.onAuthRequired(prop.consentUrl || '', authMeta);
               if (!settled) {
                 settled = true;
                 resolve('auth_required');
@@ -599,7 +649,8 @@ export class LiveColabAdapter implements ColabBackendAdapter {
           if (this.db.getManagedRuntimeRow(runtimeId)) {
             this.db.updateRuntimeDriveMounted(runtimeId, true);
           }
-          callbacks.onMounted();
+          const totalMs = Date.now() - started;
+          callbacks.onMounted('dfs_ephemeral', totalMs, {totalMs});
           resolveCompletion();
           if (!settled) {
             settled = true;
@@ -667,11 +718,12 @@ print(json.dumps({'driveMounted': True, 'workspaceReady': os.path.islink('/conte
     if (result.error || !result.stdout.includes('COLABDECK_DRIVE_FLUSHED')) {
       throw new Error('Drive 写回未确认，已阻止释放实例。请检查上传队列和缓存后重试。');
     }
+    this.rcloneSessions.delete(runtimeId);
     this.db.updateRuntimeDriveMounted(runtimeId, false);
   }
 
   async beforeManualRelease(runtimeId: string): Promise<void> {
-    if (this.db.getManagedRuntimeRow(runtimeId)?.drive_mounted) {
+    if (this.rcloneSessions.has(runtimeId) || this.db.getManagedRuntimeRow(runtimeId)?.drive_mounted) {
       await this.flushDrive(runtimeId, true);
     }
   }

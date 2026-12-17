@@ -120,9 +120,10 @@ export async function buildServerApp(options: ServerAppOptions = {}): Promise<Co
     v2: v2Client,
     proxy: proxyClient,
     kernels: helperKernels,
+    driveCredentials,
   });
 
-  const mockAdapter = new MockColabAdapter({ db, accounts });
+  const mockAdapter = new MockColabAdapter({ db, accounts, driveCredentials });
   const getAdapter = () => (db.getSettings().mockMode ? mockAdapter : liveAdapter);
 
   const ledger = new LedgerService({ db, eventBus });
