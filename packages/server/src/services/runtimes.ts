@@ -45,6 +45,7 @@ export class RuntimeService {
   private backgroundEnabled = false;
 
   private onBeforeDisconnectHook?: (runtimeId: string) => Promise<void>;
+  private assertReleaseReady?: (runtimeId: string) => void;
   private onTokenRefreshedHook?: (runtimeId: string) => Promise<void>;
   private onRuntimeReadyHook?: (runtime: RuntimeInstance) => void;
 
@@ -95,10 +96,12 @@ export class RuntimeService {
 
   setLifecycleHooks(hooks: {
     onBeforeDisconnect?: (runtimeId: string) => Promise<void>;
+    assertReleaseReady?: (runtimeId: string) => void;
     onTokenRefreshed?: (runtimeId: string) => Promise<void>;
     onRuntimeReady?: (runtime: RuntimeInstance) => void;
   }): void {
     this.onBeforeDisconnectHook = hooks.onBeforeDisconnect;
+    this.assertReleaseReady = hooks.assertReleaseReady;
     this.onTokenRefreshedHook = hooks.onTokenRefreshed;
     this.onRuntimeReadyHook = hooks.onRuntimeReady;
   }
@@ -564,6 +567,7 @@ export class RuntimeService {
       throw new ColabApiError('RUNTIME_NOT_FOUND', `Runtime ${runtimeId} not found`, 404);
     }
 
+    if (managed) this.assertReleaseReady?.(runtimeId);
     target.status = 'releasing';
     this.eventBus.emit({ type: 'runtimes.updated', runtimes: this.getAllRuntimes() });
 

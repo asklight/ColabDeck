@@ -156,7 +156,16 @@ print('preservation verified')
     await expect(service.finalize(run.id)).rejects.toThrow("Another task");
     other.status = "delivered";
     service.save(other);
+    const deletion = vi.spyOn(app.mockAdapter, "deleteRuntime");
+    const flush = vi.spyOn(app.mockAdapter, "flushDrive")
+      .mockRejectedValueOnce(new Error("Drive uploads not confirmed"));
+    await expect(service.finalize(run.id)).rejects.toThrow("uploads not confirmed");
+    expect(deletion).not.toHaveBeenCalled();
+    expect(app.runtimeService.getRuntime(rt.id)?.status).toBe("connected");
+    expect(app.db.getActiveSessionForRuntime(rt.id)).toBeTruthy();
     expect((await service.finalize(run.id)).status).toBe("released");
+    expect(flush).toHaveBeenCalledTimes(2);
+    expect(deletion).toHaveBeenCalledTimes(1);
     expect(app.db.getActiveSessionForRuntime(rt.id)).toBeFalsy();
   });
 });

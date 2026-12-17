@@ -230,7 +230,9 @@ export async function buildServerApp(options: ServerAppOptions = {}): Promise<Co
   };
 
   runtimeService.setLifecycleHooks({
+    assertReleaseReady: (runtimeId) => driveSync.assertReleaseReady(runtimeId),
     onBeforeDisconnect: async (runtimeId) => {
+      await driveSync.clearRuntime(runtimeId);
       telemetryService.clearRuntime(runtimeId);
       terminalBridge.closeRuntimeTerminals(runtimeId);
     },

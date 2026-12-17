@@ -252,8 +252,10 @@ export const ColabDeckProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               }
               break;
             case 'drive.mount_status':
+              if (event.status !== 'mounting') {
+                setPendingDriveAuth(current => current?.runtimeId === event.runtimeId ? null : current);
+              }
               if (event.status === 'mounted') {
-                setPendingDriveAuth(null);
                 const timingParts: string[] = [];
                 if (typeof event.timings?.kernelMs === 'number') {
                   timingParts.push(`内核 ${(event.timings.kernelMs / 1000).toFixed(1)}s`);
@@ -282,7 +284,6 @@ export const ColabDeckProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                     : 'Google Drive 与 /content/workspace 工作区已就绪',
                 );
               } else if (event.status === 'cancelled') {
-                setPendingDriveAuth(null);
                 pushToast('info', '已取消 Google Drive 挂载授权');
               } else if (event.status === 'error') {
                 pushToast('error', `Drive 挂载失败: ${event.message || '未知错误'}`);

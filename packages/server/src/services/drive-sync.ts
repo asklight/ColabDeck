@@ -272,6 +272,22 @@ export class DriveSyncService {
     return this.inFlightMounts.has(runtimeId);
   }
 
+  assertReleaseReady(runtimeId: string): void {
+    if (this.isMounting(runtimeId)) throw new Error('Drive 挂载尚未结束，请稍后重试释放');
+    if (this.listTransfers(runtimeId).some(task => !isTerminalStatus(task.status))) {
+      throw new Error('仍有文件正在传输，请先等待或取消传输');
+    }
+  }
+
+  async clearRuntime(runtimeId: string): Promise<void> {
+    this.mountGeneration.set(runtimeId, (this.mountGeneration.get(runtimeId) ?? 0) + 1);
+    this.mountDetails.delete(runtimeId);
+    if (this.pendingConsentUrls.delete(runtimeId)) {
+      await this.getAdapter().cancelDriveAuth(runtimeId);
+      this.eventBus.emit({ type: 'drive.mount_status', runtimeId, status: 'cancelled', mounted: false });
+    }
+  }
+
   async waitForAutoMount(runtimeId: string, timeoutMs = 45_000) {
     let timer: NodeJS.Timeout | undefined;
     try {
