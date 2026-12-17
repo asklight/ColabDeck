@@ -2,6 +2,10 @@
 
 [简体中文](./README.md) | [English](./README.en.md)
 
+## Drive auto-mount in 1.2.0
+
+In Accounts, select a Colab account and authorize Drive or import an rclone profile. Global sharing is optional. A managed runtime receives the Drive credentials, so enable this only for code you trust. See the [configuration guide in Chinese](./docs/google-cloud-setup.md) for fallback behavior, workspace verification and release checks.
+
 ColabDeck is a local Web & Electron desktop workbench for managing Google Colab runtimes, multi-account CCU quotas, interactive terminals, bidirectional file synchronization, training telemetry, and AI agent automation via MCP.
 
 ---
@@ -14,7 +18,7 @@ ColabDeck is a local Web & Electron desktop workbench for managing Google Colab 
 - **Google Drive & Local Directory Sync**: Integrated file manager dock for browsing Colab SSD and mounted Google Drive, previewing/editing remote text files, chunked tar.gz uploads, directory downloads, and local folder synchronization.
 - **Telemetry & Background Training Watch**: Real-time GPU memory/temperature/power/utilization, RAM, disk, and CUDA process monitoring via Helper Kernel, plus PID termination, background command execution, and training watch.
 - **Compute Usage Ledger**: Tracks runtime sessions and CCU usage per account with ledger inspection and export.
-- **Electron Desktop & MCP Bridge**: System tray background daemon, native notifications, and a stdio MCP Server (20 tools) for AI coding assistants such as Codex.
+- **Electron Desktop & MCP Bridge** supports tray operation, desktop notifications and 34 tools over MCP stdio.
 
 ---
 

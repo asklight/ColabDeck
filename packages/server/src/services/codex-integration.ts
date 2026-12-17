@@ -150,7 +150,7 @@ description: 通过本机 ColabDeck 桌面端自动化操控 Google Colab GPU/TP
    - 使用 \`terminal_send\` 向桌面端共享实时终端输入训练命令。用户在 ColabDeck 窗口里能看到与你完全同步的滚动终端输出，并可随时人工接管。
    - **长耗时训练值守**：启动训练后，循环调用 \`watch_training\`（每次可等待 20~60 秒，传入上次返回的 \`sinceSeq\` 避免重复读旧日志）。该工具会自动折叠 \`tqdm\` 进度条刷屏并剥离 ANSI 颜色码，捕获到异常（CUDA OOM / Traceback / NaN）、实例被抢占或训练完成时会立刻唤醒返回并触发桌面系统通知。
    - **旁路诊断不打断前台**：训练在前台终端跑着时，如需查目录、读完整日志、看进程或修改小脚本，请使用 \`exec_background\` 在后台辅助通道执行，不要往正在跑训练的前台终端硬塞命令。
-4. **Google Drive 挂载授权**：调用 \`mount_drive\` 若返回需要授权（\`auth_required\`），桌面端会自动弹出系统浏览器授权页。提示用户点击“允许”后，调用 \`continue_drive_auth\` 完成挂载。
+4. **Google Drive 挂载授权**  已配置云盘的受管实例通过 \`connect_runtime\` 默认等待挂载。检查 \`driveMounted\` 和 \`workspaceReady\`。超时后查询原实例，避免重复申请算力。若 \`mount_drive\` 返回 \`auth_required\`，请用户在浏览器授权，等待后台续接或调用 \`continue_drive_auth\`。若降级到官方挂载，请先核对云盘和项目目录。写回未确认时保留实例并提示仍可能计费。
 5. **项目入口**：先调用 \`list_projects\` 与 \`get_project_status\`。项目配置包含账号、Drive 路径、include/exclude、环境命令、产物清单、预算和释放授权。使用 \`save_project\` 保存用户指定的配置。新卡申请需要 \`prepare_project\` 的 \`allowAllocate=true\`。优先复用用户选定且符合账号及任务条件的实例。
 6. **准备与同步**：\`prepare_project\` 返回 job ID。使用 \`get_workflow_job\` 跟踪连接、挂载、授权、恢复和哈希验证。遇到 auth_required，按正常 Google 流程完成授权，调用 \`continue_drive_auth\` 后查询原 job，已自动续跑时继续等待；桌面重启导致 interrupted 时，带原 runtimeId 和 runId 重试准备。同步预览使用 \`sync_project\`，确认清单后传 previewId 执行。相同哈希复用，冲突需要处理，云端额外文件保留。assetsPath 可以关联已有 Drive 资产目录。
 7. **正式运行**：工作区就绪后调用 \`start_run\`，命令在该 run 的工作区执行，返回 job ID。输入代码和数据身份在启动前重新核验。用 \`refresh_run\` 读取明确的进程状态和退出码，用 \`read_run_logs\` 读取受管运行日志。通过共享终端启动的训练可使用 \`watch_training\` 诊断。终端安静或 GPU 空闲仅用于诊断。

@@ -2,6 +2,10 @@
 
 [简体中文](./README.md) | [English](./README.en.md)
 
+## 1.2.0 的 Google Drive 自动挂载
+
+在账号管理中选择绑定范围，通过浏览器授权或导入 rclone 配置。新建受管实例时可自动挂载，跨账号共享需要手动开启。请先阅读[配置步骤和凭据使用范围](./docs/google-cloud-setup.md)。[项目工作区说明](./docs/PROJECT_WORKBENCH_UPGRADE.md)介绍同步、训练恢复和交付校验。
+
 ColabDeck 是一个面向 Google Colab 算力管理、远程交互终端、双向文件同步、训练监控与 AI Agent（MCP）自动化的本地 Web / Electron 桌面工作台。
 
 ---
@@ -14,7 +18,7 @@ ColabDeck 是一个面向 Google Colab 算力管理、远程交互终端、双�
 - **Google Drive 与本地目录双向同步**：提供独立文件管理器停靠栏，支持 Colab SSD 与已挂载 Google Drive 的浏览、文本预览/写入、打包上传（POSIX tar.gz）、文件夹下载与本地目录同步。
 - **遥测监控与后台训练任务**：通过 Helper Kernel 与遥测服务实时采集 GPU 显存/温度/功耗/利用率、系统内存与 CUDA 训练进程，支持终止指定 PID、后台命令执行与训练状态追踪。
 - **算力使用账本**：自动记录各账号和实例的运行时长与 CCU 消耗，支持账本查看与导出。
-- **Electron 桌面端与 MCP Bridge**：支持系统托盘后台常驻、桌面通知，以及通过 stdio MCP Server（20 个工具）无缝对接 Codex 等 AI 编程助手。
+- **Electron 桌面端与 MCP Bridge** 支持托盘后台运行、桌面通知和 34 个 MCP 工具。
 
 ---
 
