@@ -340,7 +340,7 @@ export async function buildServerApp(options: ServerAppOptions = {}): Promise<Co
     return {
       ok: true,
       app: 'colab-deck',
-      version: '1.1.0',
+      version: '1.2.0',
       workspaceSchemaVersion: 1,
       pid: process.pid,
       mockMode: db.getSettings().mockMode,
