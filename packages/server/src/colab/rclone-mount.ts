@@ -183,3 +183,38 @@ export function mountScript(ini: string, binding: string): string {
   return WORKSPACE_PY + RCLONE_COMMON + RCLONE_MOUNT +
     `\nprint("__COLABDECK_RCLONE_MOUNT__:" + json.dumps(_run_mount("${encoded}", ${JSON.stringify(binding)})))`;
 }
+
+export const RCLONE_FLUSH = String.raw`
+def _wait_for_drain(state, timeout=155):
+    end = time.monotonic() + timeout
+    stable = 0
+    while time.monotonic() < end:
+        stats = _stats(state)
+        disk = stats.get("diskCache", {})
+        if disk.get("erroredFiles") or disk.get("outOfSpace"):
+            raise RuntimeError("Drive upload failed or cache full")
+        stable = stable + 1 if _vfs_drained(stats) else 0
+        if stable >= 3:
+            return
+        time.sleep(1)
+    raise RuntimeError("Drive uploads not confirmed")
+
+def _flush_managed_mount(rclone_only):
+    kind = _mounted_at(mount_point)
+    if kind or os.path.lexists(state_file) or os.path.lexists(config):
+        if not kind or 'rclone' not in kind or not os.path.isfile(state_file):
+            raise RuntimeError("Drive mount ownership could not be confirmed")
+        # Leave the VM and mount intact on timeout, an active writer or a failed upload.
+        os.sync()
+        _wait_for_drain(_state())
+        subprocess.run(["fusermount3", "-u", mount_point], check=True, timeout=10)
+        if _mounted_at(mount_point):
+            raise RuntimeError("Drive still mounted")
+        for name in (config, state_file):
+            if os.path.isfile(name):
+                os.unlink(name)
+    elif not rclone_only:
+        from google.colab import drive
+        drive.flush_and_unmount()
+    print("COLABDECK_DRIVE_FLUSHED")
+`;

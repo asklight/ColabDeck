@@ -1,3 +1,4 @@
+import { RCLONE_COMMON, RCLONE_FLUSH } from './rclone-mount.js';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import {
@@ -72,6 +73,7 @@ export interface ColabBackendAdapter {
   onRuntimeConnected?(runtime: RuntimeInstance, proxyToken: string): Promise<void>;
   onRuntimeTokenRefreshed?(runtimeId: string, baseUrl: string, proxyToken: string): Promise<void>;
   onRuntimeDisconnected?(runtimeId: string): Promise<void>;
+  beforeManualRelease?(runtimeId: string): Promise<void>;
 
   getTelemetry(runtimeId: string, mode: 'baseline' | 'deep'): Promise<TelemetrySnapshot>;
   killProcess(runtimeId: string, pid: number, signal: 'SIGTERM' | 'SIGKILL'): Promise<void>;
@@ -657,10 +659,21 @@ print(json.dumps({'driveMounted': True, 'workspaceReady': os.path.islink('/conte
     return { driveMounted: true, workspaceReady: state.workspaceReady === true };
   }
 
-  async flushDrive(runtimeId:string):Promise<void> {
-    const {baseUrl,proxyToken}=this.getRuntimeProxyAuth(runtimeId);
-    const result=await this.kernels.getOrCreate(runtimeId,baseUrl,proxyToken).executePython('from google.colab import drive\ndrive.flush_and_unmount()\nprint("COLABDECK_DRIVE_FLUSHED")',{timeoutMs:180000});
-    if(result.error||!result.stdout.includes('COLABDECK_DRIVE_FLUSHED'))throw new Error(result.error||'Drive flush did not confirm completion');
+  async flushDrive(runtimeId: string, rcloneOnly = false): Promise<void> {
+    const { baseUrl, proxyToken } = this.getRuntimeProxyAuth(runtimeId);
+    const kernel = this.kernels.getOrCreate(runtimeId, baseUrl, proxyToken);
+    const script = RCLONE_COMMON + RCLONE_FLUSH + '\n_flush_managed_mount(' + (rcloneOnly ? 'True' : 'False') + ')';
+    const result = await kernel.executePython(script, { timeoutMs: 180_000 });
+    if (result.error || !result.stdout.includes('COLABDECK_DRIVE_FLUSHED')) {
+      throw new Error('Drive 写回未确认，已阻止释放实例。请检查上传队列和缓存后重试。');
+    }
+    this.db.updateRuntimeDriveMounted(runtimeId, false);
+  }
+
+  async beforeManualRelease(runtimeId: string): Promise<void> {
+    if (this.db.getManagedRuntimeRow(runtimeId)?.drive_mounted) {
+      await this.flushDrive(runtimeId, true);
+    }
   }
 
   async cancelDriveAuth(runtimeId: string): Promise<void> {

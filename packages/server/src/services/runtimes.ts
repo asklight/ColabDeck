@@ -574,7 +574,8 @@ export class RuntimeService {
     const auth = this.getRuntimeProxyAuth(runtimeId);
     const proxyToken = auth?.proxyToken ?? this.db.getRuntimeProxyToken(runtimeId);
     try {
-      await beforeDelete?.();
+      if (beforeDelete) await beforeDelete();
+      else if (managed) await adapter.beforeManualRelease?.(runtimeId);
       try {
         await adapter.deleteRuntime(
           target.accountId,
