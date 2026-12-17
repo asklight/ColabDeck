@@ -397,7 +397,7 @@ export class LiveColabAdapter implements ColabBackendAdapter {
   async onRuntimeConnected(runtime: RuntimeInstance, proxyToken: string): Promise<void> {
     const session = this.kernels.getOrCreate(runtime.id, runtime.baseUrl, proxyToken);
     await session.ensureConnected().catch(() => undefined);
-    void session.disableTmuxStatusBar().catch(() => undefined);
+    if (!session.isBusy?.()) void session.disableTmuxStatusBar().catch(() => undefined);
   }
 
   async onRuntimeTokenRefreshed(
@@ -439,16 +439,18 @@ export class LiveColabAdapter implements ColabBackendAdapter {
       baseline.gpuUtilizationPct !== undefined && baseline.gpuUtilizationPct > 5,
     );
 
-    if (mode === 'deep') {
+    if (mode === 'deep' && !this.kernels.get?.(runtimeId)?.isBusy?.()) {
       try {
         const kernel = this.kernels.getOrCreate(runtimeId, baseUrl, proxyToken);
-        const deep = await kernel.collectDeepTelemetry();
-        if (deep.gpus.length > 0) {
-          gpus = deep.gpus;
+        if (!kernel.isBusy?.()) {
+          const deep = await kernel.collectDeepTelemetry();
+          if (deep.gpus.length > 0) {
+            gpus = deep.gpus;
+          }
+          processes = deep.processes;
+          hasActiveWorkload = deep.hasActiveWorkload;
+          resolvedMode = 'deep';
         }
-        processes = deep.processes;
-        hasActiveWorkload = deep.hasActiveWorkload;
-        resolvedMode = 'deep';
       } catch {
         // Fall back gracefully to baseline
       }
@@ -1012,19 +1014,30 @@ print(json.dumps({'driveMounted': True, 'workspaceReady': os.path.islink('/conte
       };
     }
 
-    await Promise.race([
-      kernel.disableTmuxStatusBar().catch(() => undefined),
-      new Promise<void>((resolve) => {
-        const t = setTimeout(resolve, 1200);
-        t.unref?.();
-      }),
-    ]);
+    if (!kernel.isBusy?.()) {
+      await Promise.race([
+        kernel.disableTmuxStatusBar().catch(() => undefined),
+        new Promise<void>((resolve) => {
+          const t = setTimeout(resolve, 1200);
+          t.unref?.();
+        }),
+      ]);
+    }
 
     const upstream = await createLiveColabTtyUpstream({ baseUrl, proxyToken, handlers });
-    const followUp = setTimeout(() => {
-      void kernel.disableTmuxStatusBar().catch(() => undefined);
-    }, 1200);
-    followUp.unref?.();
+    const scheduleTmuxCleanup = (delayMs: number, retriesLeft: number) => {
+      const timer = setTimeout(() => {
+        if (kernel.isBusy?.()) {
+          if (retriesLeft > 0) {
+            scheduleTmuxCleanup(3000, retriesLeft - 1);
+          }
+          return;
+        }
+        void kernel.disableTmuxStatusBar().catch(() => undefined);
+      }, delayMs);
+      timer.unref?.();
+    };
+    scheduleTmuxCleanup(kernel.isBusy?.() ? 3500 : 1200, 3);
     return upstream;
   }
 

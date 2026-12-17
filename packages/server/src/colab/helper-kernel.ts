@@ -75,6 +75,21 @@ export class HelperKernelSession {
   // priority user operations jump ahead of queued background telemetry.
   private executionQueue: QueuedExecution[] = [];
   private executionActive = false;
+  private priorityLocks = 0;
+
+  acquirePriorityLock(): () => void {
+    this.priorityLocks += 1;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.priorityLocks = Math.max(0, this.priorityLocks - 1);
+    };
+  }
+
+  isBusy(): boolean {
+    return this.priorityLocks > 0 || this.executionActive || this.pendingExecutions.size > 0;
+  }
   private readonly handshakeTimeoutMs: number;
 
   constructor(params: {
