@@ -1,3 +1,4 @@
+import type { DriveCredentialManager } from './auth/drive-credentials.js';
 import type { AccountManager } from './auth/manager.js';
 import type { ColabBackendAdapter, LiveColabAdapter } from './colab/adapter.js';
 import type { HelperKernelManager } from './colab/helper-kernel.js';
@@ -37,6 +38,7 @@ export interface AppContext {
   activityCosts: ActivityCosts;
   eventBus: EventBus;
   accounts: AccountManager;
+  driveCredentials: DriveCredentialManager;
   helperKernels: HelperKernelManager;
   liveAdapter: LiveColabAdapter;
   mockAdapter: MockColabAdapter;

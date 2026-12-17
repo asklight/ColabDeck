@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -6,6 +7,8 @@ import type {
   AccountSummary,
   AppSettings,
   CcuInfo,
+  DriveCredentialSource,
+  DriveCredentialSummary,
   UsageSession,
 } from '@colab-deck/shared';
 import type { ServerConfig } from '../config.js';
@@ -24,6 +27,34 @@ export interface StoredOAuthTokens {
 export interface StoredOAuthSecrets {
   colabClientId: string;
   colabClientSecret: string;
+  driveClientId: string;
+  driveClientSecret: string;
+}
+
+export interface StoredDriveCredentialPayload {
+  source: DriveCredentialSource;
+  remoteName: string;
+  rcloneSectionIni: string;
+  clientId?: string;
+  clientSecret?: string;
+  tokenJson?: string;
+  rootFolderId?: string;
+  teamDrive?: string;
+}
+
+export interface DriveCredentialRow {
+  id: string;
+  account_id: string | null;
+  source: DriveCredentialSource;
+  label: string;
+  drive_email: string | null;
+  remote_name: string;
+  has_custom_client: number;
+  is_default: number;
+  status: 'active' | 'error';
+  status_message: string | null;
+  encrypted_payload: string;
+  updated_at: string;
 }
 
 export interface AccountRow {
@@ -144,6 +175,22 @@ export class ColabDeckDb {
         updated_at TEXT NOT NULL,
         PRIMARY KEY (kind, id)
       );
+
+      CREATE TABLE IF NOT EXISTS drive_credentials (
+        id TEXT PRIMARY KEY,
+        account_id TEXT UNIQUE,
+        source TEXT NOT NULL,
+        label TEXT NOT NULL,
+        drive_email TEXT,
+        remote_name TEXT NOT NULL DEFAULT 'colabdeck_drive',
+        has_custom_client INTEGER NOT NULL DEFAULT 0,
+        is_default INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'active',
+        status_message TEXT,
+        encrypted_payload TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE
+      );
     `);
   }
 
@@ -156,6 +203,8 @@ export class ColabDeckDb {
       const secrets: StoredOAuthSecrets = {
         colabClientId: this.config.envColabClientId,
         colabClientSecret: this.config.envColabClientSecret,
+        driveClientId: this.config.envDriveClientId,
+        driveClientSecret: this.config.envDriveClientSecret,
       };
       const payload: PersistedSettingsPayload = {
         mockMode: this.config.initialMockMode,
@@ -270,6 +319,8 @@ export class ColabDeckDb {
       return {
         colabClientId: this.config.envColabClientId,
         colabClientSecret: this.config.envColabClientSecret,
+        driveClientId: this.config.envDriveClientId,
+        driveClientSecret: this.config.envDriveClientSecret,
       };
     }
     const stored = this.vault.decryptJson<Partial<StoredOAuthSecrets>>(
@@ -278,6 +329,8 @@ export class ColabDeckDb {
     return {
       colabClientId: stored.colabClientId || this.config.envColabClientId,
       colabClientSecret: stored.colabClientSecret || this.config.envColabClientSecret,
+      driveClientId: stored.driveClientId || this.config.envDriveClientId,
+      driveClientSecret: stored.driveClientSecret || this.config.envDriveClientSecret,
     };
   }
 
@@ -288,6 +341,8 @@ export class ColabDeckDb {
       mockMode: payload.mockMode,
       colabOAuthConfigured: Boolean(secrets.colabClientId && secrets.colabClientSecret),
       colabOAuthClientIdMask: maskSecret(secrets.colabClientId),
+      driveOAuthConfigured: Boolean(secrets.driveClientId && secrets.driveClientSecret),
+      driveOAuthClientIdMask: maskSecret(secrets.driveClientId),
       ccuPollIntervalSec: payload.ccuPollIntervalSec,
       telemetryIntervalSec: payload.telemetryIntervalSec,
     };
@@ -297,11 +352,15 @@ export class ColabDeckDb {
     mockMode?: boolean;
     colabOAuthClientId?: string;
     colabOAuthClientSecret?: string;
+    driveOAuthClientId?: string;
+    driveOAuthClientSecret?: string;
     ccuPollIntervalSec?: number;
     telemetryIntervalSec?: number;
   }): AppSettings {
     const current = this.getPersistedSettingsPayload();
     const secrets = this.getOAuthSecrets();
+    if (patch.driveOAuthClientId !== undefined) secrets.driveClientId = patch.driveOAuthClientId.trim();
+    if (patch.driveOAuthClientSecret !== undefined) secrets.driveClientSecret = patch.driveOAuthClientSecret.trim();
 
     if (patch.colabOAuthClientId !== undefined) {
       secrets.colabClientId = patch.colabOAuthClientId.trim();
@@ -567,6 +626,220 @@ export class ColabDeckDb {
 
   deleteManagedRuntime(runtimeId: string): void {
     this.db.prepare('DELETE FROM managed_runtimes WHERE runtime_id = ?').run(runtimeId);
+  }
+
+  rowToDriveCredentialSummary(row: DriveCredentialRow): DriveCredentialSummary {
+    return {
+      id: row.id,
+      accountId: row.account_id,
+      source: row.source,
+      label: row.label,
+      driveEmail: row.drive_email,
+      remoteName: row.remote_name,
+      hasCustomClient: row.has_custom_client === 1,
+      isDefault: row.is_default === 1,
+      status: row.status,
+      statusMessage: row.status_message,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  listDriveCredentials(): DriveCredentialSummary[] {
+    const rows = this.db
+      .prepare('SELECT * FROM drive_credentials ORDER BY is_default DESC, updated_at DESC')
+      .all() as unknown as DriveCredentialRow[];
+    return rows.map((row) => this.rowToDriveCredentialSummary(row));
+  }
+
+  getDriveCredentialRow(id: string): DriveCredentialRow | null {
+    const row = this.db
+      .prepare('SELECT * FROM drive_credentials WHERE id = ?')
+      .get(id) as DriveCredentialRow | undefined;
+    return row ? { ...row } : null;
+  }
+
+  getDriveCredentialByAccountId(accountId: string): DriveCredentialRow | null {
+    const row = this.db
+      .prepare('SELECT * FROM drive_credentials WHERE account_id = ?')
+      .get(accountId) as DriveCredentialRow | undefined;
+    return row ? { ...row } : null;
+  }
+
+  getUnscopedDriveCredentialRow(): DriveCredentialRow | null {
+    const row = this.db
+      .prepare('SELECT * FROM drive_credentials WHERE account_id IS NULL ORDER BY updated_at DESC LIMIT 1')
+      .get() as DriveCredentialRow | undefined;
+    return row ? { ...row } : null;
+  }
+
+  getDriveCredentialSummary(id: string): DriveCredentialSummary | null {
+    const row = this.getDriveCredentialRow(id);
+    return row ? this.rowToDriveCredentialSummary(row) : null;
+  }
+
+  getDriveCredentialPayload(id: string): StoredDriveCredentialPayload {
+    const row = this.getDriveCredentialRow(id);
+    if (!row) {
+      throw new Error(`Drive credential not found: ${id}`);
+    }
+    return this.vault.decryptJson<StoredDriveCredentialPayload>(row.encrypted_payload);
+  }
+
+  resolveDriveCredentialForAccount(accountId: string): {
+    summary: DriveCredentialSummary;
+    payload: StoredDriveCredentialPayload;
+  } | null {
+    const accountRow = this.db
+      .prepare('SELECT * FROM drive_credentials WHERE account_id = ? LIMIT 1')
+      .get(accountId) as DriveCredentialRow | undefined;
+    const targetRow =
+      accountRow ??
+      (this.db
+        .prepare('SELECT * FROM drive_credentials WHERE is_default = 1 ORDER BY updated_at DESC LIMIT 1')
+        .get() as DriveCredentialRow | undefined);
+    if (!targetRow) {
+      return null;
+    }
+    return {
+      summary: this.rowToDriveCredentialSummary(targetRow),
+      payload: this.vault.decryptJson<StoredDriveCredentialPayload>(targetRow.encrypted_payload),
+    };
+  }
+
+  upsertDriveCredential(params: {
+    id?: string;
+    accountId: string | null;
+    source: DriveCredentialSource;
+    label: string;
+    driveEmail?: string | null;
+    remoteName: string;
+    hasCustomClient: boolean;
+    isDefault?: boolean;
+    status?: 'active' | 'error';
+    statusMessage?: string | null;
+    payload: StoredDriveCredentialPayload;
+  }): DriveCredentialSummary {
+    const now = new Date().toISOString();
+    const encrypted = this.vault.encryptJson(params.payload);
+
+    const existing = params.accountId
+      ? this.getDriveCredentialByAccountId(params.accountId)
+      : this.getUnscopedDriveCredentialRow();
+    const id = existing?.id ?? params.id ?? `drv-${crypto.randomUUID().slice(0, 12)}`;
+
+    const isDefault = params.isDefault ?? (existing?.is_default === 1);
+
+    if (isDefault) {
+      this.db.prepare('UPDATE drive_credentials SET is_default = 0').run();
+    }
+
+    if (existing) {
+      this.db
+        .prepare(
+          `UPDATE drive_credentials SET
+            account_id = ?, source = ?, label = ?, drive_email = ?, remote_name = ?,
+            has_custom_client = ?, is_default = ?, status = ?, status_message = ?,
+            encrypted_payload = ?, updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(
+          params.accountId,
+          params.source,
+          params.label,
+          params.driveEmail ?? null,
+          params.remoteName,
+          params.hasCustomClient ? 1 : 0,
+          isDefault ? 1 : 0,
+          params.status ?? 'active',
+          params.statusMessage ?? null,
+          encrypted,
+          now,
+          id,
+        );
+    } else {
+      this.db
+        .prepare(
+          `INSERT INTO drive_credentials (
+            id, account_id, source, label, drive_email, remote_name,
+            has_custom_client, is_default, status, status_message,
+            encrypted_payload, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          id,
+          params.accountId,
+          params.source,
+          params.label,
+          params.driveEmail ?? null,
+          params.remoteName,
+          params.hasCustomClient ? 1 : 0,
+          isDefault ? 1 : 0,
+          params.status ?? 'active',
+          params.statusMessage ?? null,
+          encrypted,
+          now,
+        );
+    }
+
+    return this.getDriveCredentialSummary(id)!;
+  }
+
+  updateDriveCredentialMeta(
+    id: string,
+    patch: { label?: string; isDefault?: boolean; accountId?: string | null },
+  ): DriveCredentialSummary | null {
+    const existing = this.getDriveCredentialRow(id);
+    if (!existing) return null;
+
+    if (patch.accountId !== undefined && patch.accountId !== null) {
+      const owner = this.getDriveCredentialByAccountId(patch.accountId);
+      if (owner && owner.id !== id) {
+        throw new Error(`Account ${patch.accountId} already has a dedicated Drive credential`);
+      }
+    }
+
+    if (patch.isDefault === true) {
+      this.db.prepare('UPDATE drive_credentials SET is_default = 0').run();
+    }
+
+    const nextLabel = patch.label !== undefined ? patch.label : existing.label;
+    const nextIsDefault = patch.isDefault !== undefined ? (patch.isDefault ? 1 : 0) : existing.is_default;
+    const nextAccountId = patch.accountId !== undefined ? patch.accountId : existing.account_id;
+    const now = new Date().toISOString();
+
+    this.db
+      .prepare(
+        `UPDATE drive_credentials
+         SET label = ?, is_default = ?, account_id = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(nextLabel, nextIsDefault, nextAccountId, now, id);
+
+    return this.getDriveCredentialSummary(id);
+  }
+
+  updateDriveCredentialStatus(id: string, status: 'active' | 'error', statusMessage: string | null): void {
+    this.db
+      .prepare('UPDATE drive_credentials SET status = ?, status_message = ?, updated_at = ? WHERE id = ?')
+      .run(status, statusMessage, new Date().toISOString(), id);
+  }
+
+  updateDriveCredentialPayload(id: string, payload: StoredDriveCredentialPayload): void {
+    const encrypted = this.vault.encryptJson(payload);
+    this.db
+      .prepare(
+        `UPDATE drive_credentials
+         SET encrypted_payload = ?, has_custom_client = ?, status = 'active', status_message = NULL, updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(encrypted, payload.clientId && payload.clientSecret ? 1 : 0, new Date().toISOString(), id);
+  }
+
+  deleteDriveCredential(id: string): boolean {
+    const existing = this.getDriveCredentialRow(id);
+    if (!existing) return false;
+    this.db.prepare('DELETE FROM drive_credentials WHERE id = ?').run(id);
+    return true;
   }
 
   insertUsageSession(session: UsageSession): void {

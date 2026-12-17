@@ -8,6 +8,8 @@ import fastifyWebsocket from '@fastify/websocket';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { ZodError } from 'zod';
 import { AccountManager } from './auth/manager.js';
+import { DriveCredentialManager } from './auth/drive-credentials.js';
+import { refreshGoogleToken, startLoopbackOAuthFlow } from './auth/oauth.js';
 import { LiveColabAdapter } from './colab/adapter.js';
 import { ColabApiError } from './colab/errors.js';
 import { HelperKernelManager } from './colab/helper-kernel.js';
@@ -102,6 +104,10 @@ export async function buildServerApp(options: ServerAppOptions = {}): Promise<Co
     },
   });
 
+  const driveCredentials = new DriveCredentialManager(db, eventBus, {
+    refreshTokensFn: params => refreshGoogleToken(params, googleHttp),
+    startOAuthFlowFn: params => startLoopbackOAuthFlow({ ...params, httpClient: googleHttp }),
+  });
   const helperKernels = new HelperKernelManager();
   const v1Client = new ColabV1Client(undefined, undefined, googleHttp);
   const v2Client = new ColabV2Client();
@@ -304,6 +310,7 @@ export async function buildServerApp(options: ServerAppOptions = {}): Promise<Co
     db,
     eventBus,
     accounts,
+    driveCredentials,
     helperKernels,
     liveAdapter,
     mockAdapter,
@@ -354,6 +361,7 @@ export async function buildServerApp(options: ServerAppOptions = {}): Promise<Co
     };
 
     sendJson({ type: 'accounts.updated', accounts: accounts.listAccounts() });
+    sendJson({ type: 'drive.credentials_updated', credentials: driveCredentials.listCredentials() });
     sendJson({ type: 'runtimes.updated', runtimes: runtimeService.getAllRuntimes() });
     sendJson({ type: 'ledger.updated', summary: ledger.getSummary() });
     for (const task of driveSync.listTransfers()) {
@@ -451,6 +459,7 @@ export async function buildServerApp(options: ServerAppOptions = {}): Promise<Co
     await driveSync.stop();
     await workflowJobs.stop();
     accounts.close();
+    driveCredentials.close();
     telemetryService.stop();
     ccuPoller.stop();
     runtimeService.stop();

@@ -1,5 +1,8 @@
 import type {
   AccountSummary,
+  DriveCredentialSummary,
+  DriveMountMethod,
+  DriveMountTimings,
   LedgerSummary,
   PreemptedRuntimeNotice,
   RuntimeInstance,
@@ -32,14 +35,22 @@ export type ServerEvent =
       runtimeId: string;
       consentUrl: string;
       isNewRequest?: boolean;
+      fallbackFromRclone?: boolean;
+      fallbackReason?: string;
     }
   | {
       type: 'drive.mount_status';
       runtimeId: string;
       mounted: boolean;
       status: 'mounting' | 'mounted' | 'cancelled' | 'error';
+      method?: DriveMountMethod;
+      durationMs?: number;
+      timings?: DriveMountTimings;
+      fallbackFromRclone?: boolean;
+      fallbackReason?: string;
       message?: string;
     }
+  | { type: 'drive.credentials_updated'; credentials: DriveCredentialSummary[] }
   | {
       type: 'transfer.updated';
       task: TransferTask;
