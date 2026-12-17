@@ -46,6 +46,12 @@ def _cd_no_links(p):
             break
         current = parent
 
+def _cd_drive_mount(root, mounts):
+    # DriveFS mounts the parent, while rclone mounts MyDrive itself.
+    return any((root == m or root.startswith(m.rstrip('/') + '/')) and
+               m in ('/content/drive', root) and typ.startswith('fuse')
+               for m, typ in mounts)
+
 def _cd_drive_probe():
     roots = ['/content/drive/MyDrive', '/content/drive/My Drive']
     root = next((r for r in roots if os.path.isdir(r)), None)
@@ -57,7 +63,7 @@ def _cd_drive_probe():
             fields = line.split()
             if len(fields) > 2:
                 mounts.append((fields[1].replace('\\040', ' '), fields[2]))
-    if not any(root.startswith(m.rstrip('/') + '/') and 'fuse' in typ for m, typ in mounts):
+    if not _cd_drive_mount(root, mounts):
         raise RuntimeError('DriveFS mount is missing')
     fd, name = tempfile.mkstemp(prefix='.colabdeck-probe-', dir=root)
     try:

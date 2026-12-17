@@ -24,6 +24,16 @@ afterEach(async () => {
 });
 
 describe("Workspace safety and verified release", () => {
+  it("checks the FUSE mount at the Drive parent or MyDrive itself", () => {
+    execFileSync("python", ["-c", WORKSPACE_PY + `
+root = '/content/drive/MyDrive'
+assert _cd_drive_mount(root, [('/content/drive', 'fuse.drivefs')])
+assert _cd_drive_mount(root, [(root, 'fuse.rclone')])
+assert not _cd_drive_mount(root, [('/content', 'fuse.other')])
+assert not _cd_drive_mount(root, [(root + '2', 'fuse.rclone')])
+assert not _cd_drive_mount(root, [(root, 'ext4')])
+`]);
+  });
   it("bounds an unresponsive mount and permits a retry", async () => {
     app = await buildServerApp({
       configOverrides: { dataDir: temp(), initialMockMode: true },
