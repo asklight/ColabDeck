@@ -232,17 +232,26 @@ server.registerTool(
   },
   async () => {
     try {
-      const [accounts, runtimes, ledger, transfers, settings] = await Promise.all([
+      const [accounts, runtimes, ledger, transfers, settings, driveCreds] = await Promise.all([
         apiFetch<{ accounts: unknown[] }>('get_workbench_status', '/api/accounts'),
         apiFetch<{ runtimes: unknown[] }>('get_workbench_status', '/api/runtimes'),
         apiFetch<{ summary: unknown }>('get_workbench_status', '/api/ledger/summary'),
         apiFetch<{ transfers: unknown[] }>('get_workbench_status', '/api/drive/transfers'),
         apiFetch<{ settings: unknown }>('get_workbench_status', '/api/settings'),
+        apiFetch<{
+          driveOAuthConfigured?: boolean;
+          credentials?: unknown[];
+        }>('get_workbench_status', '/api/drive/credentials').catch(() => ({
+          driveOAuthConfigured: false,
+          credentials: [],
+        })),
       ]);
       return textResult({
         settings: settings.settings,
         accounts: accounts.accounts,
         runtimes: runtimes.runtimes,
+        driveOAuthConfigured: driveCreds.driveOAuthConfigured ?? false,
+        driveCredentials: driveCreds.credentials ?? [],
         ledgerSummary: ledger.summary,
         transfers: transfers.transfers,
       });
@@ -387,6 +396,8 @@ server.registerTool(
       retryOnUnavailable: z.boolean().optional().describe('缺卡时是否自动排队重试'),
       retryIntervalSec: z.number().int().min(3).max(300).optional(),
       maxRetryAttempts: z.number().int().min(1).max(60).optional(),
+      waitForDriveMount: z.boolean().optional().describe('已绑定云盘时等待工作区验证，默认开启'),
+      driveMountWaitTimeoutMs: z.number().int().min(3000).max(120000).optional().describe('等待挂载的时间，默认 45000 毫秒'),
     },
   },
   async (args) => {
@@ -398,7 +409,10 @@ server.registerTool(
           : args.accelerator === 'V5E1' || args.accelerator === 'V28'
             ? 'TPU'
             : 'GPU');
-      const res = await apiFetch<{ runtime: unknown }>(
+      const res = await apiFetch<{
+        runtime: { driveMounted?: boolean; workspaceReady?: boolean; driveMountMethod?: string };
+        mount?: { status: string };
+      }>(
         'connect_runtime',
         '/api/runtimes/connect',
         {
@@ -413,10 +427,17 @@ server.registerTool(
             retryOnUnavailable: args.retryOnUnavailable ?? false,
             retryIntervalSec: args.retryIntervalSec ?? 10,
             maxRetryAttempts: args.maxRetryAttempts ?? 6,
+            waitForDriveMount: args.waitForDriveMount ?? true,
+            driveMountWaitTimeoutMs: args.driveMountWaitTimeoutMs,
           }),
         },
       );
-      return textResult(res, '已成功连接 Colab 算力实例');
+      const readiness = res.runtime.driveMounted && res.runtime.workspaceReady
+        ? '工作区已核验（' + (res.runtime.driveMountMethod ?? 'Drive') + '）'
+        : res.mount?.status === 'failed' ? '挂载失败，请检查当前实例，无需重复申请算力'
+        : res.mount?.status === 'auth_required' ? '等待 Google Drive 授权'
+        : '工作区尚未确认就绪，请通过 get_workbench_status 查询';
+      return textResult(res, '已连接 Colab 算力实例，' + readiness);
     } catch (err) {
       return errorResult(err);
     }
@@ -672,7 +693,7 @@ server.registerTool(
   'mount_drive',
   {
     description:
-      '为指定实例挂载 Google Drive（/content/drive）并打通持久化工作区（/content/workspace）。若官方要求一次 OAuth 授权同意，会自动用系统浏览器打开 consentUrl。',
+      '为指定实例挂载 Drive。优先使用已绑定的云盘，失败时回退到 Google 官方授权，完成后核验工作区。',
     inputSchema: {
       runtimeId: z.string().optional().describe('实例 ID；若仅有一个实例可省略'),
     },
@@ -680,7 +701,12 @@ server.registerTool(
   async (args) => {
     try {
       const runtimeId = await resolveRuntimeId('mount_drive', args.runtimeId);
-      const res = await apiFetch<{ status: 'mounted' | 'auth_required'; consentUrl?: string }>(
+      const res = await apiFetch<{
+        status: 'mounted' | 'auth_required';
+        consentUrl?: string;
+        method?: string;
+        fallbackReason?: string;
+      }>(
         'mount_drive',
         `/api/runtimes/${encodeURIComponent(runtimeId)}/drive/mount`,
         { method: 'POST', body: '{}' },
@@ -688,7 +714,7 @@ server.registerTool(
       if (res.status === 'auth_required' && res.consentUrl) {
         return textResult(
           { ...res, runtimeId },
-          'ColabDeck 会为新的 Google Drive 授权请求打开默认浏览器。完成 Google 授权后可自动续接挂载，也可调用 continue_drive_auth。',
+          (res.fallbackReason ? res.fallbackReason + '。' : '') + 'ColabDeck 会为新的 Google Drive 授权请求打开默认浏览器。完成 Google 授权后可自动续接挂载，也可调用 continue_drive_auth。',
         );
       }
       return textResult({ ...res, runtimeId });
