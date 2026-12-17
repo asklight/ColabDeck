@@ -318,6 +318,7 @@ export class AccountManager {
           oauthClientId: oauthClient.clientId,
           oauthClientSecret: oauthClient.clientSecret,
         });
+        if (row.status !== 'active') this.onAccountsChanged?.();
         return nextTokens.accessToken;
       } catch (err) {
         if (isInvalidGrantError(err)) {
@@ -339,7 +340,9 @@ export class AccountManager {
         this.onAccountsChanged?.();
         throw err;
       } finally {
-        this.refreshInFlight.delete(accountId);
+        if (this.refreshInFlight.get(accountId) === refreshPromise) {
+          this.refreshInFlight.delete(accountId);
+        }
       }
     });
 

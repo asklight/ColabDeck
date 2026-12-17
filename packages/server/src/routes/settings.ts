@@ -18,6 +18,12 @@ export function registerSettingsRoutes(fastify: FastifyInstance, ctx: AppContext
     if (patch.telemetryIntervalSec && patch.telemetryIntervalSec !== prev.telemetryIntervalSec) {
       ctx.telemetryService.restart();
     }
+    if (
+      (patch.colabOAuthClientId !== undefined || patch.colabOAuthClientSecret !== undefined) &&
+      settings.colabOAuthConfigured
+    ) {
+      void ctx.ccuPoller.refreshAllNow().catch(() => undefined);
+    }
 
     return { settings };
   });
