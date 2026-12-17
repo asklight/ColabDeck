@@ -3,6 +3,7 @@ import type {
   AccountSummary,
   AppSettings,
   CodexIntegrationStatus,
+  DriveCredentialSummary,
   LedgerSummary,
   PreemptedRuntimeNotice,
   RuntimeInstance,
@@ -17,6 +18,8 @@ import { api } from './client';
 export interface PendingDriveAuth {
   runtimeId: string;
   consentUrl: string;
+  fallbackFromRclone?: boolean;
+  fallbackReason?: string;
 }
 
 export interface ToastMessage {
@@ -51,6 +54,7 @@ interface ColabDeckContextValue {
   clearCompletedTransfers: () => void;
   codexStatus: CodexIntegrationStatus | null;
   setCodexStatus: (status: CodexIntegrationStatus | null) => void;
+  driveCredentials: DriveCredentialSummary[];
   refreshAll: () => Promise<void>;
 }
 
@@ -75,6 +79,7 @@ export const ColabDeckProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [transfers, setTransfers] = useState<TransferTask[]>([]);
   const [codexStatus, setCodexStatus] = useState<CodexIntegrationStatus | null>(null);
+  const [driveCredentials, setDriveCredentials] = useState<DriveCredentialSummary[]>([]);
 
   const pushToast = useCallback((kind: ToastMessage['kind'], text: string) => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -99,13 +104,14 @@ export const ColabDeckProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   }, []);
 
   const refreshAll = useCallback(async () => {
-    const [accts, rts, sum, cfg, tr, codex] = await Promise.all([
+    const [accts, rts, sum, cfg, tr, codex, driveCreds] = await Promise.all([
       api.listAccounts(),
       api.listRuntimes(),
       api.getLedgerSummary(),
       api.getSettings(),
       api.listTransfers().catch(() => ({ transfers: [] as TransferTask[] })),
       api.getCodexStatus().catch(() => null),
+      api.listDriveCredentials().catch(() => null),
     ]);
     setAccounts(accts.accounts);
     setRuntimes(rts.runtimes);
@@ -114,6 +120,9 @@ export const ColabDeckProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setTransfers(tr.transfers);
     if (codex) {
       setCodexStatus(codex.status);
+    }
+    if (driveCreds) {
+      setDriveCredentials(driveCreds.credentials);
     }
   }, []);
 
@@ -235,18 +244,52 @@ export const ColabDeckProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               setPendingDriveAuth({
                 runtimeId: event.runtimeId,
                 consentUrl: event.consentUrl,
+                fallbackFromRclone: event.fallbackFromRclone,
+                fallbackReason: event.fallbackReason,
               });
+              if (event.fallbackFromRclone && event.fallbackReason) {
+                pushToast('warning', `Drive 自动挂载已降级：${event.fallbackReason}`);
+              }
               break;
             case 'drive.mount_status':
               if (event.status === 'mounted') {
                 setPendingDriveAuth(null);
-                pushToast('success', 'Google Drive 与 /content/workspace 工作区已就绪');
+                const timingParts: string[] = [];
+                if (typeof event.timings?.kernelMs === 'number') {
+                  timingParts.push(`内核 ${(event.timings.kernelMs / 1000).toFixed(1)}s`);
+                }
+                if (typeof event.timings?.prepMs === 'number') {
+                  timingParts.push(`准备 ${(event.timings.prepMs / 1000).toFixed(1)}s`);
+                }
+                if (typeof event.timings?.mountMs === 'number') {
+                  timingParts.push(`挂载 ${(event.timings.mountMs / 1000).toFixed(1)}s`);
+                }
+                if (
+                  typeof event.timings?.workspaceMs === 'number' &&
+                  event.timings.workspaceMs >= 500
+                ) {
+                  timingParts.push(`工作区 ${(event.timings.workspaceMs / 1000).toFixed(1)}s`);
+                }
+                const timingDetail = timingParts.length > 0 ? `：${timingParts.join(' / ')}` : '';
+                const timingLabel =
+                  typeof event.durationMs === 'number' && event.durationMs > 0
+                    ? ` · ${(event.durationMs / 1000).toFixed(1)}s${timingDetail}`
+                    : '';
+                pushToast(
+                  'success',
+                  event.method === 'rclone'
+                    ? `Google Drive 已自动挂载（rclone${timingLabel}），/content/workspace 已就绪`
+                    : 'Google Drive 与 /content/workspace 工作区已就绪',
+                );
               } else if (event.status === 'cancelled') {
                 setPendingDriveAuth(null);
                 pushToast('info', '已取消 Google Drive 挂载授权');
               } else if (event.status === 'error') {
                 pushToast('error', `Drive 挂载失败: ${event.message || '未知错误'}`);
               }
+              break;
+            case 'drive.credentials_updated':
+              setDriveCredentials(event.credentials);
               break;
             case 'transfer.updated':
               setTransfers((prev) => {
@@ -322,6 +365,7 @@ export const ColabDeckProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         clearCompletedTransfers,
         codexStatus,
         setCodexStatus,
+        driveCredentials,
         refreshAll,
       }}
     >

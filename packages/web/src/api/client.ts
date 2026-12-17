@@ -5,7 +5,9 @@ import type {
   AppSettings,
   CodexIntegrationStatus,
   DriveChannel,
+  DriveCredentialSummary,
   DriveEntry,
+  DriveMountMethod,
   LedgerSummary,
   RuntimeInstance,
   RuntimeSpecInfo,
@@ -173,11 +175,68 @@ export const api = {
     ),
 
   // Drive & Runtime Files
+  listDriveCredentials: () =>
+    request<{
+      driveOAuthConfigured: boolean;
+      driveOAuthClientIdMask: string;
+      credentials: DriveCredentialSummary[];
+    }>('/api/drive/credentials'),
+  startDriveOAuth: (payload: {
+    accountId?: string | null;
+    label?: string;
+    isDefault?: boolean;
+    clientId?: string;
+    clientSecret?: string;
+  }) =>
+    request<{ state: string; authUrl: string }>('/api/drive/credentials/oauth/start', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  getDriveOAuthStatus: (state: string) =>
+    request<{
+      state: string;
+      status: 'pending' | 'completed' | 'failed';
+      authUrl: string;
+      credential?: DriveCredentialSummary;
+      error?: string;
+    }>(`/api/drive/credentials/oauth/status/${encodeURIComponent(state)}`),
+  importDriveRclone: (payload: {
+    accountId?: string | null;
+    label?: string;
+    remoteName?: string;
+    configText: string;
+    isDefault?: boolean;
+    clientId?: string;
+    clientSecret?: string;
+  }) =>
+    request<{ credential: DriveCredentialSummary }>('/api/drive/credentials/import-rclone', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateDriveCredential: (
+    id: string,
+    patch: { label?: string; isDefault?: boolean; accountId?: string | null },
+  ) =>
+    request<{ credential: DriveCredentialSummary }>(`/api/drive/credentials/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+  deleteDriveCredential: (id: string) =>
+    request<{ ok: boolean }>(`/api/drive/credentials/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
   mountDrive: (runtimeId: string) =>
-    request<{ status: 'mounted' | 'auth_required'; consentUrl?: string }>(
-      `/api/runtimes/${encodeURIComponent(runtimeId)}/drive/mount`,
-      { method: 'POST', body: JSON.stringify({}) },
-    ),
+    request<{
+      status: 'mounted' | 'auth_required';
+      method?: DriveMountMethod;
+      durationMs?: number;
+      consentUrl?: string;
+      fallbackFromRclone?: boolean;
+      fallbackReason?: string;
+    }>(`/api/runtimes/${encodeURIComponent(runtimeId)}/drive/mount`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
   continueDriveAuth: (runtimeId: string) =>
     request<{ ok: boolean; mounted: boolean }>(
       `/api/runtimes/${encodeURIComponent(runtimeId)}/drive/auth-continue`,
@@ -322,6 +381,19 @@ export const api = {
 
   // Settings
   getSettings: () => request<{ settings: AppSettings }>('/api/settings'),
+  updateSettings: (patch: {
+    mockMode?: boolean;
+    colabOAuthClientId?: string;
+    colabOAuthClientSecret?: string;
+    driveOAuthClientId?: string;
+    driveOAuthClientSecret?: string;
+    ccuPollIntervalSec?: number;
+    telemetryIntervalSec?: number;
+  }) =>
+    request<{ settings: AppSettings }>('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    }),
 
   // Codex Integration
   getCodexStatus: () => request<{ status: CodexIntegrationStatus }>('/api/codex/status'),
