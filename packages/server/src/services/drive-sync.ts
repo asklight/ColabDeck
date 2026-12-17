@@ -1,10 +1,20 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { DriveChannel, DriveEntry, TransferTask } from '@colab-deck/shared';
+import type {
+  DriveChannel,
+  DriveEntry,
+  TransferTask,
+} from '@colab-deck/shared';
 import type { ColabBackendAdapter } from '../colab/adapter.js';
-import { assertDeletablePath, assertMutablePath, assertSafeRemotePath, assertValidEntryName } from '../colab/path-guard.js';
+import {
+  assertDeletablePath,
+  assertMutablePath,
+  assertSafeRemotePath,
+  assertValidEntryName,
+} from '../colab/path-guard.js';
 import { DEFAULT_UPLOAD_CHUNK_BYTES } from '../colab/runtime-proxy.js';
+import { ColabApiError } from '../colab/errors.js';
 import type { EventBus } from './event-bus.js';
 import type { RuntimeService } from './runtimes.js';
 import { type TarEntryInput, writeTarGzFile } from './tar-archive.js';
@@ -12,11 +22,17 @@ import { type TarEntryInput, writeTarGzFile } from './tar-archive.js';
 export { assertDeletablePath };
 
 function isAbortError(err: unknown): boolean {
-  return Boolean(err && typeof err === 'object' && (err as { name?: string }).name === 'AbortError');
+  return Boolean(
+    err &&
+    typeof err === 'object' &&
+    (err as { name?: string }).name === 'AbortError',
+  );
 }
 
 function isTerminalStatus(status: TransferTask['status']): boolean {
-  return status === 'completed' || status === 'failed' || status === 'cancelled';
+  return (
+    status === 'completed' || status === 'failed' || status === 'cancelled'
+  );
 }
 
 export class DriveSyncService {
@@ -33,17 +49,33 @@ export class DriveSyncService {
     Promise<{ status: 'mounted' | 'auth_required'; consentUrl?: string }>
   >();
   private readonly pendingConsentUrls = new Map<string, string>();
+  private readonly mountGeneration = new Map<string, number>();
+  private authCheck?: Promise<void>;
+  private stopped = false;
+  private readonly mountTimeoutMs: number;
 
   constructor(deps: {
     getAdapter: () => ColabBackendAdapter;
     runtimeService: RuntimeService;
     eventBus: EventBus;
     onWorkspaceReady?: (runtimeId: string) => void;
+    mountTimeoutMs?: number;
   }) {
     this.getAdapter = deps.getAdapter;
     this.runtimeService = deps.runtimeService;
     this.eventBus = deps.eventBus;
     this.onWorkspaceReady = deps.onWorkspaceReady;
+    this.mountTimeoutMs = deps.mountTimeoutMs ?? 215000;
+    this.eventBus.subscribe((event) => {
+      if (event.type === 'runtime.preempted') {
+        this.mountGeneration.set(
+          event.notice.runtimeId,
+          (this.mountGeneration.get(event.notice.runtimeId) ?? 0) + 1,
+        );
+        this.pendingConsentUrls.delete(event.notice.runtimeId);
+        this.inFlightMounts.delete(event.notice.runtimeId);
+      }
+    });
   }
 
   private emitTransfer(task: TransferTask): void {
@@ -51,6 +83,12 @@ export class DriveSyncService {
       type: 'transfer.updated',
       task: { ...task },
     });
+  }
+
+  private assertWritable(runtimeId:string,targetPath:string,channel:DriveChannel):void {
+    const rt=this.runtimeService.getRuntime(runtimeId);
+    if(rt?.status!=='connected')throw new Error('Runtime is unavailable or releasing');
+    if((channel==='runtime_drive'||targetPath.startsWith('/content/drive/'))&&!rt.driveMounted)throw new Error('Drive must be verified before writing');
   }
 
   private pruneTransfers(): void {
@@ -69,6 +107,15 @@ export class DriveSyncService {
       .reverse();
     return runtimeId ? items.filter((t) => t.runtimeId === runtimeId) : items;
   }
+  listPendingAuthorizations(): Array<{
+    runtimeId: string;
+    consentUrl: string;
+  }> {
+    return [...this.pendingConsentUrls].map(([runtimeId, consentUrl]) => ({
+      runtimeId,
+      consentUrl,
+    }));
+  }
 
   cancelTransfer(transferId: string): boolean {
     const entry = this.transfers.get(transferId);
@@ -84,10 +131,21 @@ export class DriveSyncService {
     return true;
   }
 
-  async mountDrive(runtimeId: string): Promise<{ status: 'mounted' | 'auth_required'; consentUrl?: string }> {
+  async mountDrive(
+    runtimeId: string,
+  ): Promise<{ status: 'mounted' | 'auth_required'; consentUrl?: string }> {
     const rt = this.runtimeService.getRuntime(runtimeId);
-    if (rt?.driveMounted) {
-      return { status: 'mounted' };
+    if (!rt) throw new Error('Runtime not found');
+    if (rt.status !== 'connected') throw new Error('Runtime is unavailable or releasing');
+    const existing = this.inFlightMounts.get(runtimeId);
+    if (existing) return existing;
+    if (rt.driveMounted && rt.workspaceReady) {
+      try {
+        await this.verifyReady(runtimeId);
+        return { status: 'mounted' };
+      } catch {
+        this.runtimeService.setDriveMounted(runtimeId, false, false);
+      }
     }
 
     const cachedConsent = this.pendingConsentUrls.get(runtimeId);
@@ -100,11 +158,12 @@ export class DriveSyncService {
       return { status: 'auth_required', consentUrl: cachedConsent };
     }
 
-    const existing = this.inFlightMounts.get(runtimeId);
-    if (existing) {
-      return existing;
-    }
-
+    this.runtimeService.setWorkspacePhase(runtimeId, 'mounting');
+    const generation = (this.mountGeneration.get(runtimeId) ?? 0) + 1;
+    this.mountGeneration.set(runtimeId, generation);
+    const current = () =>
+      this.mountGeneration.get(runtimeId) === generation &&
+      this.runtimeService.getRuntime(runtimeId)?.status === 'connected';
     this.eventBus.emit({
       type: 'drive.mount_status',
       runtimeId,
@@ -114,70 +173,209 @@ export class DriveSyncService {
 
     const flight = (async () => {
       let consentUrl: string | undefined;
-      const result = await this.getAdapter().mountDrive(runtimeId, {
-        onAuthRequired: (url) => {
-          consentUrl = url;
-          this.pendingConsentUrls.set(runtimeId, url);
-          this.eventBus.emit({
-            type: 'drive.auth_required',
-            runtimeId,
-            consentUrl: url,
-          });
-        },
-        onMounted: () => {
-          this.pendingConsentUrls.delete(runtimeId);
-          this.runtimeService.setDriveMounted(runtimeId, true, true);
-          this.eventBus.emit({
-            type: 'drive.mount_status',
-            runtimeId,
-            mounted: true,
-            status: 'mounted',
-          });
-          this.onWorkspaceReady?.(runtimeId);
-        },
-        onCancelled: () => {
-          this.pendingConsentUrls.delete(runtimeId);
-          this.eventBus.emit({
-            type: 'drive.mount_status',
-            runtimeId,
-            mounted: false,
-            status: 'cancelled',
-          });
-        },
-        onError: (msg) => {
-          this.pendingConsentUrls.delete(runtimeId);
-          this.eventBus.emit({
-            type: 'drive.mount_status',
-            runtimeId,
-            mounted: false,
-            status: 'error',
-            message: msg,
-          });
-        },
-      });
-
+      const result = await this.withMountDeadline(
+        runtimeId,
+        this.getAdapter().mountDrive(runtimeId, {
+          onAuthRequired: (url) => {
+            if (!current()) return;
+            this.runtimeService.setWorkspacePhase(runtimeId, 'auth_required');
+            const isNewRequest = !consentUrl && Boolean(url);
+            consentUrl = url;
+            this.pendingConsentUrls.set(runtimeId, url);
+            this.eventBus.emit({
+              type: 'drive.auth_required',
+              runtimeId,
+              consentUrl: url,
+              isNewRequest,
+            });
+          },
+          onMounted: () => {
+            if (!current()) return;
+            this.pendingConsentUrls.delete(runtimeId);
+            this.runtimeService.setDriveMounted(runtimeId, true, false);
+            this.runtimeService.setWorkspacePhase(runtimeId, 'verifying');
+          },
+          onCancelled: () => {
+            if (!current()) return;
+            this.runtimeService.setWorkspacePhase(runtimeId, 'cancelled');
+            this.pendingConsentUrls.delete(runtimeId);
+            this.eventBus.emit({
+              type: 'drive.mount_status',
+              runtimeId,
+              mounted: false,
+              status: 'cancelled',
+            });
+          },
+          onError: (msg) => {
+            if (!current()) return;
+            this.runtimeService.setWorkspacePhase(runtimeId, 'failed', msg);
+            this.runtimeService.setDriveMounted(runtimeId, false, false);
+            this.pendingConsentUrls.delete(runtimeId);
+            this.eventBus.emit({
+              type: 'drive.mount_status',
+              runtimeId,
+              mounted: false,
+              status: 'error',
+              message: msg,
+            });
+          },
+        }),
+      );
+      if (!current()) throw new Error('Workspace preparation cancelled');
+      if (result === 'mounted') await this.verifyReady(runtimeId);
       return { status: result, consentUrl };
-    })().finally(() => {
-      if (this.inFlightMounts.get(runtimeId) === flight) {
-        this.inFlightMounts.delete(runtimeId);
-      }
-    });
+    })()
+      .catch((error) => {
+        const message = error instanceof Error ? error.message : String(error);
+        this.runtimeService.setDriveMounted(runtimeId, false, false);
+        this.runtimeService.setWorkspacePhase(runtimeId, 'failed', message);
+        this.eventBus.emit({
+          type: 'drive.mount_status',
+          runtimeId,
+          mounted: false,
+          status: 'error',
+          message,
+        });
+        throw error;
+      })
+      .finally(() => {
+        if (this.inFlightMounts.get(runtimeId) === flight) {
+          this.inFlightMounts.delete(runtimeId);
+        }
+      });
 
     this.inFlightMounts.set(runtimeId, flight);
     return flight;
   }
 
   async autoMountWorkspace(runtimeId: string): Promise<void> {
-    await this.mountDrive(runtimeId).catch(() => undefined);
+    try {
+      await this.mountDrive(runtimeId);
+    } catch (error) {
+      this.eventBus.emit({
+        type: 'training.alert',
+        runtimeId,
+        level: 'error',
+        title: '工作区准备失败',
+        message: String(error),
+      });
+    }
+  }
+
+  private async verifyReady(runtimeId: string): Promise<void> {
+    const generation = this.mountGeneration.get(runtimeId);
+    const result = await this.getAdapter().verifyWorkspace(runtimeId);
+    if (
+      generation !== this.mountGeneration.get(runtimeId) ||
+      !this.runtimeService.getRuntime(runtimeId)
+    )
+      throw new Error('Workspace verification was cancelled');
+    this.runtimeService.setDriveMounted(
+      runtimeId,
+      result.driveMounted,
+      result.workspaceReady,
+    );
+    if (!result.driveMounted || !result.workspaceReady)
+      throw new Error('Drive/workspace verification failed');
+    this.runtimeService.setWorkspacePhase(runtimeId, 'ready');
+    this.eventBus.emit({
+      type: 'drive.mount_status',
+      runtimeId,
+      mounted: true,
+      status: 'mounted',
+    });
+    this.onWorkspaceReady?.(runtimeId);
+  }
+
+  private async withMountDeadline<T>(
+    runtimeId: string,
+    operation: Promise<T>,
+  ): Promise<T> {
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      return await Promise.race([
+        operation,
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => {
+            this.mountGeneration.set(
+              runtimeId,
+              (this.mountGeneration.get(runtimeId) ?? 0) + 1,
+            );
+            this.pendingConsentUrls.delete(runtimeId);
+            void this.getAdapter()
+              .cancelDriveAuth(runtimeId)
+              .catch(() => undefined);
+            reject(
+              new Error(
+                'Drive mount timed out; the preparation can be retried',
+              ),
+            );
+          }, this.mountTimeoutMs);
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   async continueDriveAuth(runtimeId: string): Promise<void> {
+    if (this.runtimeService.getRuntime(runtimeId)?.status !== 'connected') throw new Error('Runtime is unavailable or releasing');
     await this.getAdapter().continueDriveAuth(runtimeId);
+    await this.verifyReady(runtimeId);
+  }
+
+  retryPendingAuthorizations(): Promise<void> {
+    if (this.stopped) return Promise.resolve();
+    if (this.authCheck) return this.authCheck;
+    const check = (async () => {
+      for (const runtimeId of this.pendingConsentUrls.keys()) {
+        if (this.runtimeService.getRuntime(runtimeId)?.status !== 'connected') continue;
+        try {
+          await this.getAdapter().continueDriveAuth(runtimeId, {
+            silent: true,
+          });
+          if (!this.stopped) await this.verifyReady(runtimeId);
+        } catch (error) {
+          if (
+            error instanceof ColabApiError &&
+            error.code === 'DRIVE_CONSENT_REQUIRED'
+          )
+            continue;
+          this.pendingConsentUrls.delete(runtimeId);
+          this.runtimeService.setWorkspacePhase(
+            runtimeId,
+            'failed',
+            String(error),
+          );
+          this.eventBus.emit({
+            type: 'drive.mount_status',
+            runtimeId,
+            mounted: false,
+            status: 'error',
+            message: String(error),
+          });
+        }
+      }
+    })().finally(() => {
+      this.authCheck = undefined;
+    });
+    this.authCheck = check;
+    return check;
+  }
+
+  async stop(): Promise<void> {
+    this.stopped = true;
+    await this.authCheck;
   }
 
   async cancelDriveAuth(runtimeId: string): Promise<void> {
     this.pendingConsentUrls.delete(runtimeId);
     await this.getAdapter().cancelDriveAuth(runtimeId);
+    this.mountGeneration.set(
+      runtimeId,
+      (this.mountGeneration.get(runtimeId) ?? 0) + 1,
+    );
+    this.runtimeService.setWorkspacePhase(runtimeId, 'cancelled');
   }
 
   async listFiles(params: {
@@ -203,6 +401,7 @@ export class DriveSyncService {
     filePath: string;
     content: Buffer;
   }): Promise<void> {
+    this.assertWritable(params.runtimeId,params.filePath,params.channel);
     await this.getAdapter().writeFile(params);
   }
 
@@ -213,14 +412,21 @@ export class DriveSyncService {
     filePath: string;
     stream: AsyncIterable<Buffer>;
     totalBytes?: number;
+    signal?: AbortSignal;
   }): Promise<{ path: string; transferId: string }> {
     const id = params.transferId || crypto.randomUUID();
     const now = new Date().toISOString();
     const totalBytes = Math.max(0, params.totalBytes ?? 0);
+    this.assertWritable(params.runtimeId,params.filePath,params.channel);
     const initialChunks =
-      totalBytes > 0 ? Math.max(1, Math.ceil(totalBytes / DEFAULT_UPLOAD_CHUNK_BYTES)) : 1;
+      totalBytes > 0
+        ? Math.max(1, Math.ceil(totalBytes / DEFAULT_UPLOAD_CHUNK_BYTES))
+        : 1;
 
     const abortController = new AbortController();
+    params.signal?.throwIfAborted();
+    const cancelFromCaller = () => abortController.abort();
+    params.signal?.addEventListener('abort', cancelFromCaller, { once: true });
     const task: TransferTask = {
       id,
       runtimeId: params.runtimeId,
@@ -255,7 +461,8 @@ export class DriveSyncService {
         totalBytes: params.totalBytes,
         signal: abortController.signal,
         onProgress: ({ bytesTransferred, chunksCompleted, chunksTotal }) => {
-          if (abortController.signal.aborted || task.status === 'cancelled') return;
+          if (abortController.signal.aborted || task.status === 'cancelled')
+            return;
           const elapsedSec = Math.max(0.05, (Date.now() - startedMs) / 1000);
           task.bytesTransferred = bytesTransferred;
           task.chunksCompleted = chunksCompleted;
@@ -302,6 +509,7 @@ export class DriveSyncService {
       }
       throw err;
     } finally {
+      params.signal?.removeEventListener('abort', cancelFromCaller);
       this.pruneTransfers();
     }
   }
@@ -314,10 +522,16 @@ export class DriveSyncService {
     bundleName: string;
     entries: TarEntryInput[];
     stagingDir: string;
-  }): Promise<{ targetDir: string; fileCount: number; transferId: string; archiveBytes: number }> {
+  }): Promise<{
+    targetDir: string;
+    fileCount: number;
+    transferId: string;
+    archiveBytes: number;
+  }> {
     const id = params.transferId || crypto.randomUUID();
     const now = new Date().toISOString();
     const rawTotal = params.entries.reduce((sum, item) => sum + item.size, 0);
+    this.assertWritable(params.runtimeId,params.dirPath,params.channel);
 
     const abortController = new AbortController();
     const task: TransferTask = {
@@ -348,19 +562,24 @@ export class DriveSyncService {
 
     try {
       let lastPackEmitMs = 0;
-      const { archiveBytes } = await writeTarGzFile(params.entries, localArchivePath, {
-        signal: abortController.signal,
-        onFilePacked: (bytesPacked) => {
-          if (abortController.signal.aborted || task.status === 'cancelled') return;
-          task.bytesTransferred = bytesPacked;
-          const nowMs = Date.now();
-          if (nowMs - lastPackEmitMs >= 200) {
-            lastPackEmitMs = nowMs;
-            task.updatedAt = new Date().toISOString();
-            this.emitTransfer(task);
-          }
+      const { archiveBytes } = await writeTarGzFile(
+        params.entries,
+        localArchivePath,
+        {
+          signal: abortController.signal,
+          onFilePacked: (bytesPacked) => {
+            if (abortController.signal.aborted || task.status === 'cancelled')
+              return;
+            task.bytesTransferred = bytesPacked;
+            const nowMs = Date.now();
+            if (nowMs - lastPackEmitMs >= 200) {
+              lastPackEmitMs = nowMs;
+              task.updatedAt = new Date().toISOString();
+              this.emitTransfer(task);
+            }
+          },
         },
-      });
+      );
 
       if (abortController.signal.aborted) {
         const err = new Error('Transfer aborted');
@@ -368,7 +587,10 @@ export class DriveSyncService {
         throw err;
       }
 
-      const chunksTotal = Math.max(1, Math.ceil(archiveBytes / DEFAULT_UPLOAD_CHUNK_BYTES));
+      const chunksTotal = Math.max(
+        1,
+        Math.ceil(archiveBytes / DEFAULT_UPLOAD_CHUNK_BYTES),
+      );
       task.status = 'uploading';
       task.bytesTotal = archiveBytes;
       task.bytesTransferred = 0;
@@ -392,9 +614,17 @@ export class DriveSyncService {
           stream: rs,
           totalBytes: archiveBytes,
           signal: abortController.signal,
-          onProgress: ({ bytesTransferred, chunksCompleted, chunksTotal: reportedChunks }) => {
-            if (abortController.signal.aborted || task.status === 'cancelled') return;
-            const elapsedSec = Math.max(0.05, (Date.now() - uploadStartMs) / 1000);
+          onProgress: ({
+            bytesTransferred,
+            chunksCompleted,
+            chunksTotal: reportedChunks,
+          }) => {
+            if (abortController.signal.aborted || task.status === 'cancelled')
+              return;
+            const elapsedSec = Math.max(
+              0.05,
+              (Date.now() - uploadStartMs) / 1000,
+            );
             task.bytesTransferred = bytesTransferred;
             task.chunksCompleted = chunksCompleted;
             task.chunksTotal = Math.max(task.chunksTotal, reportedChunks);
@@ -402,7 +632,10 @@ export class DriveSyncService {
             task.updatedAt = new Date().toISOString();
 
             const nowMs = Date.now();
-            if (chunksCompleted > lastChunkEmitted || nowMs - lastUploadEmitMs >= 200) {
+            if (
+              chunksCompleted > lastChunkEmitted ||
+              nowMs - lastUploadEmitMs >= 200
+            ) {
               lastChunkEmitted = chunksCompleted;
               lastUploadEmitMs = nowMs;
               this.emitTransfer(task);
@@ -471,7 +704,9 @@ export class DriveSyncService {
       throw err;
     } finally {
       this.pruneTransfers();
-      await fs.promises.rm(params.stagingDir, { recursive: true, force: true }).catch(() => undefined);
+      await fs.promises
+        .rm(params.stagingDir, { recursive: true, force: true })
+        .catch(() => undefined);
     }
   }
 
@@ -481,6 +716,7 @@ export class DriveSyncService {
     targetPath: string;
   }): Promise<void> {
     const targetPath = assertDeletablePath(params.targetPath);
+    this.assertWritable(params.runtimeId,targetPath,params.channel);
     await this.getAdapter().deletePath({ ...params, targetPath });
   }
 
@@ -490,9 +726,13 @@ export class DriveSyncService {
     oldPath: string;
     newPath: string;
   }): Promise<void> {
-    const oldPath = assertMutablePath(params.oldPath, '不允许重命名系统根目录或工作区根目录');
+    const oldPath = assertMutablePath(
+      params.oldPath,
+      '不允许重命名系统根目录或工作区根目录',
+    );
     const newPath = assertSafeRemotePath(params.newPath, '非法的目标路径');
     assertValidEntryName(path.posix.basename(newPath));
+    this.assertWritable(params.runtimeId,oldPath,params.channel);
     await this.getAdapter().renamePath({ ...params, oldPath, newPath });
   }
 
@@ -502,6 +742,7 @@ export class DriveSyncService {
     dirPath: string;
   }): Promise<void> {
     const dirPath = assertMutablePath(params.dirPath, '无效的目录路径');
+    this.assertWritable(params.runtimeId,dirPath,params.channel);
     assertValidEntryName(path.posix.basename(dirPath));
     await this.getAdapter().createDirectory({ ...params, dirPath });
   }

@@ -7,8 +7,9 @@ import { ColabApiError } from '../colab/errors.js';
 import type { DriveSyncService } from './drive-sync.js';
 import { extractTarGzBuffer, sanitizeRelativePath, type TarEntryInput } from './tar-archive.js';
 
-const DEFAULT_EXCLUDES = [
+export const DEFAULT_EXCLUDES = [
   '.git',
+  '.colabdeck',
   'node_modules',
   '__pycache__',
   '.venv',
@@ -24,6 +25,21 @@ const DEFAULT_EXCLUDES = [
   '.DS_Store',
   '*.pyc',
   '*.pyo',
+  '.env',
+  '.env.*',
+  '.ssh',
+  '.aws',
+  '.cache',
+  '.ipynb_checkpoints',
+  'master.key',
+  'colab-deck.db*',
+  '*.pem',
+  '*.p12',
+  '*.pfx',
+  'id_rsa',
+  'id_ed25519',
+  '*credentials*.json',
+  '*token*.json',
 ];
 
 function matchExcludePattern(relPosix: string, baseName: string, pattern: string): boolean {

@@ -7,7 +7,7 @@ import {
   type RuntimeVariant,
   type SubscriptionTier,
 } from '@colab-deck/shared';
-import { mapGoogleRpcError, parseColabJson } from './errors.js';
+import { ColabApiError, mapGoogleRpcError, parseColabJson } from './errors.js';
 import { normalizeAccelerator } from './v1-client.js';
 
 export interface ColabRuntimeRecord {
@@ -213,13 +213,23 @@ export class ColabV2Client {
   }
 
   async listRuntimesViaTunnel(accessToken: string): Promise<ColabRuntimeRecord[]> {
-    const res = await fetch('https://colab.research.google.com/tun/m/assignments', {
+    const res = await fetch('https://colab.research.google.com/tun/m/assignments?authuser=0', {
       headers: this.tunnelHeaders(accessToken),
     });
     const body = await res.text();
-    if (!res.ok) throw mapGoogleRpcError(res.status, body);
+    if (!res.ok) {
+      const error = mapGoogleRpcError(res.status, body);
+      // A failed collection request says nothing about an individual VM.
+      if (error.code === 'RUNTIME_NOT_FOUND') {
+        throw new ColabApiError('INTERNAL_ERROR', 'Colab assignment list unavailable', 502, { status: res.status });
+      }
+      throw error;
+    }
     const parsed = parseColabJson<{ assignments?: TunnelAssignment[] }>(body);
-    return (parsed.assignments ?? []).map((raw) => this.tunnelRecord(raw, {
+    if (!Array.isArray(parsed?.assignments)) {
+      throw new ColabApiError('INTERNAL_ERROR', 'Colab returned an invalid assignment list', 502);
+    }
+    return parsed.assignments.map((raw) => this.tunnelRecord(raw, {
       accelerator: normalizeAccelerator(raw.accelerator),
       variant: raw.variant === 2 ? 'TPU' : raw.variant === 1 ? 'GPU' : 'DEFAULT',
       shape: raw.machineShape === 1 ? 'SHAPE_HIGHMEM' : 'SHAPE_STANDARD',

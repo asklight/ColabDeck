@@ -31,6 +31,7 @@ export type ServerEvent =
       type: 'drive.auth_required';
       runtimeId: string;
       consentUrl: string;
+      isNewRequest?: boolean;
     }
   | {
       type: 'drive.mount_status';

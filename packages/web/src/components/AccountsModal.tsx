@@ -3,6 +3,7 @@ import React, { useState } from 'react';
 import { api } from '../api/client';
 import { useColabDeck } from '../api/ColabDeckContext';
 import { useGoogleLogin } from '../api/useGoogleLogin';
+import { waitForOAuthCompletion } from '../api/oauth';
 
 export const AccountsModal: React.FC<{ open: boolean; onClose: () => void }> = ({
   open,
@@ -10,6 +11,7 @@ export const AccountsModal: React.FC<{ open: boolean; onClose: () => void }> = (
 }) => {
   const { accounts, refreshAll, pushToast, settings } = useColabDeck();
   const [refreshing, setBusy] = useState(false);
+  const [subscriptionBusyId, setSubscriptionBusyId] = useState<string | null>(null);
   const googleLogin = useGoogleLogin();
   const busy = refreshing || googleLogin.busy;
 
@@ -29,6 +31,23 @@ export const AccountsModal: React.FC<{ open: boolean; onClose: () => void }> = (
       pushToast('error', err instanceof Error ? err.message : '刷新失败');
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleSubscriptionRefresh = async (accountId: string) => {
+    if (subscriptionBusyId) return;
+    setSubscriptionBusyId(accountId);
+    try {
+      const flow = await api.startSubscriptionOAuth(accountId);
+      window.open(flow.authUrl, '_blank', 'noopener,noreferrer');
+      pushToast('info', '请在浏览器使用对应 Google 账号授权读取套餐信息');
+      await waitForOAuthCompletion(flow.state);
+      await refreshAll();
+      pushToast('success', '套餐信息已更新');
+    } catch (err) {
+      pushToast('error', err instanceof Error ? err.message : '套餐授权失败，请重试');
+    } finally {
+      setSubscriptionBusyId(null);
     }
   };
 
@@ -101,6 +120,16 @@ export const AccountsModal: React.FC<{ open: boolean; onClose: () => void }> = (
                       <span className="rounded bg-blue-100 px-1.5 py-0.5 font-mono text-xs font-medium text-blue-800">
                         {ccu?.subscriptionTier ?? '套餐未知'}
                       </span>
+                      {!ccu?.subscriptionTier && (
+                        <button
+                          type="button"
+                          disabled={busy || subscriptionBusyId !== null}
+                          onClick={() => void handleSubscriptionRefresh(acct.id)}
+                          className="rounded border border-blue-300 bg-white px-2 py-0.5 text-[11px] font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-50"
+                        >
+                          {subscriptionBusyId === acct.id ? '授权中…' : '读取套餐'}
+                        </button>
+                      )}
                       {acct.isActive && (
                         <span className="inline-flex items-center gap-1 rounded bg-emerald-100 px-2 py-0.5 text-xs font-medium text-emerald-800">
                           <UserCheck className="h-3.5 w-3.5" />

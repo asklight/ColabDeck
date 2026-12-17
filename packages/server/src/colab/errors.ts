@@ -63,7 +63,8 @@ export function mapGoogleRpcError(status: number, bodyText: string): ColabApiErr
   if (
     upperBody.includes('FAILED_PRECONDITION') ||
     upperBody.includes('RESOURCE_EXHAUSTED') ||
-    upperBody.includes('UNAVAILABLE')
+    upperBody.includes('UNAVAILABLE') ||
+    status === 412
   ) {
     return new ColabApiError('ACCELERATOR_UNAVAILABLE', message, 503, { status });
   }

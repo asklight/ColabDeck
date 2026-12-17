@@ -16,6 +16,13 @@ export function registerAuthRoutes(fastify: FastifyInstance, ctx: AppContext): v
     return ctx.accounts.startOAuthLogin(workbenchUrl);
   });
 
+  fastify.post<{ Params: { id: string } }>('/api/accounts/:id/subscription/oauth/start', async (req) => {
+    const address = fastify.server.address();
+    const host = address && typeof address === 'object' && address.family === 'IPv6' ? '[::1]' : '127.0.0.1';
+    const workbenchUrl = address && typeof address === 'object' ? `http://${host}:${address.port}/` : undefined;
+    return ctx.accounts.startSubscriptionOAuthLogin(req.params.id, workbenchUrl);
+  });
+
   fastify.get<{ Params: { state: string } }>(
     '/api/accounts/oauth/status/:state',
     async (req) => {

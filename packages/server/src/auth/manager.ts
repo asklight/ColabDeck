@@ -11,6 +11,7 @@ import {
 } from './oauth.js';
 import { resolveColabOAuthClient } from './default-oauth.js';
 import { GoogleHttpClient } from '../services/google-http.js';
+import { ColabV1Client } from '../colab/v1-client.js';
 
 export interface OAuthLoginStatus {
   state: string;
@@ -175,6 +176,64 @@ export class AccountManager {
       state: handle.state,
       authUrl: handle.authUrl,
     };
+  }
+
+  async startSubscriptionOAuthLogin(accountId: string, workbenchUrl?: string): Promise<{
+    state: string;
+    authUrl: string;
+  }> {
+    const account = this.getAccount(accountId);
+    if (!account) throw new ColabApiError('RUNTIME_NOT_FOUND', `Account ${accountId} not found`, 404);
+
+    const clientId = process.env.COLAB_SUBSCRIPTION_OAUTH_CLIENT_ID?.trim();
+    const clientSecret = process.env.COLAB_SUBSCRIPTION_OAUTH_CLIENT_SECRET?.trim();
+    if (!clientId || !clientSecret) {
+      throw new ColabApiError(
+        'VALIDATION_ERROR',
+        '查询套餐前，请配置 COLAB_SUBSCRIPTION_OAUTH_CLIENT_ID 和 COLAB_SUBSCRIPTION_OAUTH_CLIENT_SECRET。',
+        400,
+      );
+    }
+    const handle = await startLoopbackOAuthFlow({
+      clientId,
+      clientSecret,
+      scopes: ['profile', 'email', 'https://www.googleapis.com/auth/colaboratory'],
+      httpClient: this.httpClient,
+      workbenchUrl,
+    });
+    const entry: OAuthLoginStatus & { handle: OAuthFlowHandle } = {
+      state: handle.state,
+      status: 'pending',
+      authUrl: handle.authUrl,
+      handle,
+    };
+    this.activeLogins.set(handle.state, entry);
+
+    handle.waitForCompletion
+      .then(async (result) => {
+        if (result.profile.email.toLowerCase() !== account.email.toLowerCase()) {
+          throw new Error(`授权账号不匹配，请使用 ${account.email} 完成授权`);
+        }
+        const tier = await new ColabV1Client(undefined, undefined, this.httpClient).getSubscription(
+          result.tokens.accessToken,
+        );
+        const current = this.getAccount(accountId);
+        if (!current?.ccu) throw new Error('账号尚未有 CCU 数据，请先刷新 CCU');
+        this.db.updateAccountCcu(accountId, {
+          ...current.ccu,
+          subscriptionTier: tier,
+          fetchedAt: new Date().toISOString(),
+        });
+        entry.status = 'completed';
+        entry.account = this.getAccount(accountId) ?? undefined;
+        this.onAccountsChanged?.();
+      })
+      .catch((err) => {
+        entry.status = 'failed';
+        entry.error = err instanceof Error ? err.message : String(err);
+      });
+
+    return { state: handle.state, authUrl: handle.authUrl };
   }
 
   cancelOAuthLogin(state: string): boolean {

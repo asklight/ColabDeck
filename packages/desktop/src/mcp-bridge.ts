@@ -6,6 +6,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { readDaemonDiscoveryFile } from '@colab-deck/server/daemon-discovery';
+import { registerProjectTools } from './project-tools.js';
 
 const DEFAULT_DATA_DIR =
   process.env.COLAB_DECK_DATA_DIR ||
@@ -217,8 +218,10 @@ function errorResult(err: unknown) {
 
 const server = new McpServer({
   name: 'colab-deck',
-  version: '0.1.0',
+  version: '1.1.0',
 });
+
+registerProjectTools(server,apiFetch);
 
 server.registerTool(
   'get_workbench_status',
@@ -683,14 +686,9 @@ server.registerTool(
         { method: 'POST', body: '{}' },
       );
       if (res.status === 'auth_required' && res.consentUrl) {
-        await apiFetch(
-          'mount_drive',
-          '/api/desktop/open-external',
-          { method: 'POST', body: JSON.stringify({ url: res.consentUrl }) },
-        ).catch(() => undefined);
         return textResult(
           { ...res, runtimeId },
-          '需要在浏览器中完成 Google Drive 挂载授权（已尝试自动打开默认浏览器）。请提示用户在页面点击“允许”后，调用 continue_drive_auth 完成挂载。',
+          'ColabDeck 会为新的 Google Drive 授权请求打开默认浏览器。完成 Google 授权后可自动续接挂载，也可调用 continue_drive_auth。',
         );
       }
       return textResult({ ...res, runtimeId });

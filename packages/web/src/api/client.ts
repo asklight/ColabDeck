@@ -74,6 +74,18 @@ export interface FilePreviewResponse {
 }
 
 export const api = {
+  pauseProjectRunRelease:(id:string)=>request('/api/runs/'+encodeURIComponent(id)+'/release-policy',{method:'POST',body:JSON.stringify({mode:'manual',authorized:false,graceSeconds:0})}),
+  stopProjectRun:(id:string)=>request('/api/runs/'+encodeURIComponent(id)+'/stop',{method:'POST',body:'{}'}),
+  readProjectRunLogs:(id:string)=>request<{stdout:string;stderr:string}>('/api/runs/'+encodeURIComponent(id)+'/logs'),
+  startProjectRun:(id:string,command:string)=>request('/api/runs/'+encodeURIComponent(id)+'/start',{method:'POST',body:JSON.stringify({command})}),
+  persistProjectRun:(id:string)=>request('/api/runs/'+encodeURIComponent(id)+'/persist',{method:'POST',body:JSON.stringify({kind:'final'})}),
+  finalizeProjectRun:(id:string)=>request('/api/runs/'+encodeURIComponent(id)+'/finalize',{method:'POST',body:'{}'}),
+  listProjects: () => request<{ projects: import('@colab-deck/shared').ProjectRecord[] }>('/api/projects'),
+  saveProject: (project: import('@colab-deck/shared').ProjectConfig) => request('/api/projects', {method:'POST',body:JSON.stringify(project)}),
+  projectStatus: (id:string) => request<{project:import('@colab-deck/shared').ProjectRecord;jobs:import('@colab-deck/shared').WorkflowJob[];runs:import('@colab-deck/shared').ResearchRun[];syncs:import('@colab-deck/shared').SyncReport[];activities:{id:string;phase:string;estimatedCcu:number}[]}>('/api/projects/'+encodeURIComponent(id)),
+  prepareProject: (id:string,input:{runtimeId?:string;allowAllocate?:boolean;runId?:string}) => request('/api/projects/'+encodeURIComponent(id)+'/prepare',{method:'POST',body:JSON.stringify(input)}),
+  syncProject: (id:string,runtimeId:string,previewId?:string) => request('/api/projects/'+encodeURIComponent(id)+'/sync',{method:'POST',body:JSON.stringify({runtimeId,previewId})}),
+  cancelJob: (id:string) => request('/api/jobs/'+encodeURIComponent(id)+'/cancel',{method:'POST',body:'{}'}),
   health: () => request<{ ok: boolean; mockMode: boolean; timestamp: string }>('/api/health'),
 
   // Accounts
@@ -83,6 +95,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({}),
     }),
+  startSubscriptionOAuth: (accountId: string) =>
+    request<{ state: string; authUrl: string }>(
+      `/api/accounts/${encodeURIComponent(accountId)}/subscription/oauth/start`,
+      { method: 'POST', body: JSON.stringify({}) },
+    ),
   getOAuthStatus: (state: string, signal?: AbortSignal) =>
     request<{
       state: string;

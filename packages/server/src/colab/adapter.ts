@@ -78,8 +78,10 @@ export interface ColabBackendAdapter {
   touchKeepAlive?(runtimeId: string): Promise<void>;
 
   mountDrive(runtimeId: string, callbacks: DriveMountCallbacks): Promise<'mounted' | 'auth_required'>;
-  continueDriveAuth(runtimeId: string): Promise<void>;
+  continueDriveAuth(runtimeId: string,options?:{silent?:boolean}): Promise<void>;
   cancelDriveAuth(runtimeId: string): Promise<void>;
+  flushDrive?(runtimeId:string):Promise<void>;
+  verifyWorkspace(runtimeId: string): Promise<{ driveMounted: boolean; workspaceReady: boolean }>;
 
   listFiles(params: {
     channel: DriveChannel;
@@ -92,6 +94,7 @@ export interface ColabBackendAdapter {
     runtimeId: string;
     filePath: string;
   }): Promise<{ buffer: Buffer; mimeType: string }>;
+  readFileStream?(params:{runtimeId:string;channel:DriveChannel;filePath:string;signal?:AbortSignal}):AsyncIterable<Buffer>;
   writeFile(params: {
     channel: DriveChannel;
     runtimeId: string;
@@ -188,6 +191,13 @@ function isPublicRuntimeQuotaError(err: unknown): boolean {
     /Application Default Credentials|quota project/i.test(err.message);
 }
 
+function isPublicRuntimeLookupError(err: unknown): boolean {
+  if (isPublicRuntimeQuotaError(err)) return true;
+  if (!(err instanceof ColabApiError)) return false;
+  const status = typeof err.details?.status === 'number' ? err.details.status : err.httpStatus;
+  return status === 400 || status === 404;
+}
+
 export class LiveColabAdapter implements ColabBackendAdapter {
   readonly isMock = false;
   private readonly db: ColabDeckDb;
@@ -277,7 +287,17 @@ export class LiveColabAdapter implements ColabBackendAdapter {
 
   async getSubscription(accountId: string): Promise<SubscriptionTier> {
     const token = await this.getRuntimeAccessToken(accountId);
-    return this.v2.getSubscription(token);
+    try {
+      return await this.v1.getSubscription(token);
+    } catch (legacyClientError) {
+      // Keep the Public API fallback for accounts whose OAuth client is
+      // allowlisted for colaboratory.googleapis.com.
+      try {
+        return await this.v2.getSubscription(token);
+      } catch {
+        throw legacyClientError;
+      }
+    }
   }
 
   async listRuntimeSpecs(accountId: string): Promise<RuntimeSpecInfo[]> {
@@ -345,8 +365,9 @@ export class LiveColabAdapter implements ColabBackendAdapter {
     try {
       return await this.v2.getRuntime(token, runtimeId);
     } catch (err) {
-      if (!isPublicRuntimeQuotaError(err)) throw err;
-      return this.v2.refreshRuntimeViaTunnel(token, runtimeId);
+      if (!isPublicRuntimeLookupError(err)) throw err;
+      const endpoint = this.db.getManagedRuntimeRow(runtimeId)?.endpoint || runtimeId;
+      return this.v2.refreshRuntimeViaTunnel(token, endpoint);
     }
   }
 
@@ -357,18 +378,19 @@ export class LiveColabAdapter implements ColabBackendAdapter {
   ): Promise<void> {
     const token = await this.getRuntimeAccessToken(accountId);
     await this.kernels.close(runtimeId);
+    const endpoint = this.db.getManagedRuntimeRow(runtimeId)?.endpoint
+      || this.runtimeAuthResolver?.(runtimeId)?.endpoint;
+    // Tunnel assignments use the endpoint as the ID. A public allowMissing
+    // delete can acknowledge an unknown ID without releasing that assignment.
+    if (endpoint === runtimeId) {
+      await this.v2.deleteRuntimeViaTunnel(token, endpoint);
+      return;
+    }
     try {
       await this.v2.deleteRuntime(token, runtimeId, proxyContext);
     } catch (err) {
-      const publicDeleteRejected = err instanceof ColabApiError &&
-        err.code === 'INTERNAL_ERROR' &&
-        (err.details?.status === 400 || isPublicRuntimeQuotaError(err));
-      if (!publicDeleteRejected) throw err;
-      // Tunnel-created runtimes use the endpoint as their local id. For a
-      // public-API runtime, resolve the endpoint saved alongside the runtime
-      // before asking the tunnel API to release it.
-      const endpoint = this.db.getManagedRuntimeRow(runtimeId)?.endpoint || runtimeId;
-      await this.v2.deleteRuntimeViaTunnel(token, endpoint);
+      if (!isPublicRuntimeLookupError(err)) throw err;
+      await this.v2.deleteRuntimeViaTunnel(token, endpoint || runtimeId);
     }
   }
 
@@ -471,11 +493,7 @@ export class LiveColabAdapter implements ColabBackendAdapter {
     const mountScript = [
       'import os',
       'from google.colab import drive',
-      'if os.path.isdir("/content/drive/MyDrive") or os.path.isdir("/content/drive/My Drive"):',
-      '    print("DRIVE_ALREADY_MOUNTED")',
-      'else:',
-      '    drive.mount("/content/drive", force_remount=False, timeout_ms=180000)',
-      '    print("DRIVE_MOUNT_OK")',
+      'drive.mount("/content/drive", force_remount=False, timeout_ms=180000)',
       PERSISTENT_WORKSPACE_SETUP_PY,
       'print("WS_READY" if _colabdeck_setup_workspace() else "WS_SKIP")',
     ].join('\n');
@@ -597,7 +615,7 @@ export class LiveColabAdapter implements ColabBackendAdapter {
     });
   }
 
-  async continueDriveAuth(runtimeId: string): Promise<void> {
+  async continueDriveAuth(runtimeId: string,options?:{silent?:boolean}): Promise<void> {
     const pending = this.pendingDriveMounts.get(runtimeId);
     if (!pending) {
       throw new ColabApiError('VALIDATION_ERROR', 'No pending Drive consent for this runtime', 400);
@@ -612,7 +630,7 @@ export class LiveColabAdapter implements ColabBackendAdapter {
       dryRun: false,
     });
     if (res.consentRequired) {
-      pending.callbacks.onAuthRequired(res.consentUrl || '');
+      if(!options?.silent)pending.callbacks.onAuthRequired(res.consentUrl || '');
       throw new ColabApiError(
         'DRIVE_CONSENT_REQUIRED',
         'Google Drive 授权尚未完成，请先在浏览器中点击“允许”后再继续',
@@ -621,6 +639,26 @@ export class LiveColabAdapter implements ColabBackendAdapter {
     }
     kernel.sendColabInputReply(pending.colabMsgId);
     await pending.completionPromise;
+  }
+
+  async verifyWorkspace(runtimeId: string): Promise<{ driveMounted: boolean; workspaceReady: boolean }> {
+    const { baseUrl, proxyToken } = this.getRuntimeProxyAuth(runtimeId);
+    const kernel = this.kernels.getOrCreate(runtimeId, baseUrl, proxyToken);
+    const result = await kernel.executePython(`${PERSISTENT_WORKSPACE_SETUP_PY}
+root = _cd_drive_probe()
+target = os.path.join(root, 'ColabDeck', 'workspace')
+print(json.dumps({'driveMounted': True, 'workspaceReady': os.path.islink('/content/workspace') and os.path.realpath('/content/workspace') == os.path.realpath(target)}))`, { timeoutMs: 30000 });
+    if (result.error) throw new Error(result.error);
+    const line = result.stdout.trim().split(/\r?\n/).at(-1);
+    const state = JSON.parse(line || '{}');
+    if (state.driveMounted !== true) throw new Error('Drive verification failed');
+    return { driveMounted: true, workspaceReady: state.workspaceReady === true };
+  }
+
+  async flushDrive(runtimeId:string):Promise<void> {
+    const {baseUrl,proxyToken}=this.getRuntimeProxyAuth(runtimeId);
+    const result=await this.kernels.getOrCreate(runtimeId,baseUrl,proxyToken).executePython('from google.colab import drive\ndrive.flush_and_unmount()\nprint("COLABDECK_DRIVE_FLUSHED")',{timeoutMs:180000});
+    if(result.error||!result.stdout.includes('COLABDECK_DRIVE_FLUSHED'))throw new Error(result.error||'Drive flush did not confirm completion');
   }
 
   async cancelDriveAuth(runtimeId: string): Promise<void> {
@@ -693,6 +731,11 @@ export class LiveColabAdapter implements ColabBackendAdapter {
       this.normalizeContentsPath(params.channel, params.filePath),
       params.content,
     );
+  }
+
+  async *readFileStream(params:{runtimeId:string;channel:DriveChannel;filePath:string;signal?:AbortSignal}):AsyncIterable<Buffer> {
+    const {baseUrl,proxyToken}=this.getRuntimeProxyAuth(params.runtimeId);
+    yield* this.proxy.readFileStream(baseUrl,proxyToken,this.normalizeContentsPath(params.channel,params.filePath),params.signal);
   }
 
   async writeFileStream(params: {

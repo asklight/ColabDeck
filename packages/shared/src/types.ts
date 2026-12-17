@@ -80,6 +80,8 @@ export interface RuntimeInstance {
   tokenExpiresAt: string;
   driveMounted: boolean;
   workspaceReady?: boolean;
+  workspacePhase?: 'connected' | 'mounting' | 'auth_required' | 'restoring' | 'verifying' | 'ready' | 'failed' | 'cancelled';
+  workspaceError?: string;
   createdAt: string;
   queueState?: RuntimeQueueState;
 }

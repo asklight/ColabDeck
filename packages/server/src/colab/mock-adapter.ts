@@ -661,6 +661,21 @@ export class MockColabAdapter implements ColabBackendAdapter {
     cb?.onMounted();
   }
 
+  async verifyWorkspace(runtimeId: string): Promise<{ driveMounted: boolean; workspaceReady: boolean }> {
+    const state = this.runtimes.get(runtimeId);
+    if (!state) throw new ColabApiError('RUNTIME_NOT_FOUND', 'Runtime not found', 404);
+    return { driveMounted: state.driveMounted, workspaceReady: state.driveMounted };
+  }
+  async flushDrive(runtimeId:string):Promise<void> {
+    const state=this.runtimes.get(runtimeId);
+    if(!state)throw new ColabApiError('RUNTIME_NOT_FOUND','Runtime not found',404);
+    state.driveMounted=false;
+  }
+
+  async *readFileStream(params:{runtimeId:string;channel:DriveChannel;filePath:string;signal?:AbortSignal}):AsyncIterable<Buffer> {
+    params.signal?.throwIfAborted();yield (await this.readFile(params)).buffer;
+  }
+
   async cancelDriveAuth(runtimeId: string): Promise<void> {
     const state = this.runtimes.get(runtimeId);
     if (!state) return;
@@ -691,7 +706,16 @@ export class MockColabAdapter implements ColabBackendAdapter {
       });
     }
 
-    for (const [key, entry] of Array.from(state.ssdFiles.entries())) {
+      for (const [key, entry] of state.ssdFiles.entries()) {
+        if (key.startsWith('/content/workspace/')) {
+          const mapped = `/MyDrive/ColabDeck/workspace${key.slice('/content/workspace'.length)}`;
+          const existing = driveStore.get(mapped);
+          if (existing && (existing.type !== entry.type || !existing.content.equals(entry.content))) {
+            throw new Error('Workspace conflict; original files preserved: ' + key);
+          }
+        }
+      }
+      for (const [key, entry] of Array.from(state.ssdFiles.entries())) {
       if (key.startsWith('/content/workspace/')) {
         const mapped = `/MyDrive/ColabDeck/workspace${key.slice('/content/workspace'.length)}`;
         if (!driveStore.has(mapped)) {
@@ -721,6 +745,14 @@ export class MockColabAdapter implements ColabBackendAdapter {
         throw new ColabApiError('RUNTIME_NOT_FOUND', `Runtime ${params.runtimeId} not found`, 404);
       }
       const reqNorm = normalizeVfsPath(params.targetPath || '/content');
+        if (reqNorm.startsWith('/content/drive/')) {
+          if (!state.driveMounted) throw new ColabApiError('VALIDATION_ERROR', 'Drive not mounted', 409);
+          return {
+            store: this.ensureAccountDriveStore(state.accountId),
+            normalizePath: (p) => normalizeVfsPath(p.replace(/^\/content\/drive/, '')),
+            toPublicPath: (p) => '/content/drive' + p,
+          };
+        }
       if (
         state.driveMounted &&
         (reqNorm === '/content/workspace' || reqNorm.startsWith('/content/workspace/'))

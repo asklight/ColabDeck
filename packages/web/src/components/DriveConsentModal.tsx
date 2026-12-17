@@ -48,18 +48,18 @@ export const DriveConsentModal: React.FC = () => {
         </div>
 
         <div className="mt-4 space-y-3 text-sm text-slate-800">
-          <p>1. 点击下方链接在新标签页中授权 Google Drive 访问权限：</p>
+          <p>请在 Google 授权页点击“允许”。如果授权页没有打开，可以从这里打开。</p>
           <a
             href={pendingDriveAuth.consentUrl}
             target="_blank"
             rel="noreferrer"
             className="flex items-center justify-between rounded border border-blue-300 bg-blue-50 px-3 py-2.5 font-mono text-[13px] text-blue-700 hover:bg-blue-100"
           >
-            <span className="truncate">{pendingDriveAuth.consentUrl}</span>
+            <span>打开 Google 授权页</span>
             <ExternalLink className="ml-2 h-4 w-4 shrink-0" />
           </a>
           <p className="text-slate-700">
-            2. 在弹出的 Google 授权页点击“允许”完成同意后，返回此处点击下方“我已完成授权”。
+            授权完成后会自动继续挂载，也可以点击“我已完成授权”。
           </p>
         </div>
 

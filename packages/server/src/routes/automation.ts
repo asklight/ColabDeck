@@ -25,6 +25,7 @@ export function registerAutomationRoutes(fastify: FastifyInstance, ctx: AppConte
         throw new ColabApiError('RUNTIME_NOT_FOUND', `Runtime ${req.params.id} not found`, 404);
       }
       const body = TerminalSendSchema.parse(req.body ?? {});
+      if(runtime.status!=='connected')throw new ColabApiError('VALIDATION_ERROR','Runtime is releasing or unavailable',409);
       let payload = '';
       if (body.interrupt) {
         payload = '\x03';
@@ -88,6 +89,7 @@ export function registerAutomationRoutes(fastify: FastifyInstance, ctx: AppConte
         throw new ColabApiError('RUNTIME_NOT_FOUND', `Runtime ${req.params.id} not found`, 404);
       }
       const body = BackgroundExecSchema.parse(req.body ?? {});
+      if(runtime.status!=='connected')throw new ColabApiError('VALIDATION_ERROR','Runtime is releasing or unavailable',409);
       return ctx.getAdapter().executeCommand(req.params.id, body);
     },
   );

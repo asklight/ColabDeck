@@ -38,6 +38,10 @@ const JsonUploadSchema = z.object({
 });
 
 export function registerDriveRoutes(fastify: FastifyInstance, ctx: AppContext): void {
+  fastify.get<{ Params: { id: string } }>('/api/runtimes/:id/workspace', async (req) => {
+    const rt = ctx.runtimeService.getRuntime(req.params.id);
+    return { runtimeId: req.params.id, phase: rt?.workspacePhase ?? 'connected', driveMounted: rt?.driveMounted ?? false, workspaceReady: rt?.workspaceReady ?? false, error: rt?.workspaceError };
+  });
   fastify.post<{ Params: { id: string } }>('/api/runtimes/:id/drive/mount', async (req) => {
     return ctx.driveSync.mountDrive(req.params.id);
   });

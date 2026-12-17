@@ -19,6 +19,15 @@ import { ColabV2Client } from './colab/v2-client.js';
 import { loadConfig, type ServerConfig } from './config.js';
 import type { AppContext, DesktopHooks } from './context.js';
 import { ColabDeckDb } from './db/sqlite.js';
+import { WorkbenchStore } from './db/workbench-store.js';
+import { RunLifecycleService } from './services/run-lifecycle.js';
+import { RemoteProjectFiles } from './services/remote-project-files.js';
+import { ProjectSyncService } from './services/project-sync.js';
+import { WorkflowJobs } from './services/workflow-jobs.js';
+import { ProjectService } from './services/projects.js';
+import { registerProjectRoutes } from './routes/projects.js';
+import { ResearchRuns } from './services/research-runs.js';
+import { ActivityCosts } from './services/activity-costs.js';
 import { registerAuthRoutes } from './routes/auth.js';
 import { registerAutomationRoutes } from './routes/automation.js';
 import { registerDriveRoutes } from './routes/drive.js';
@@ -150,7 +159,7 @@ export async function buildServerApp(options: ServerAppOptions = {}): Promise<Co
   const terminalBridge = new TerminalBridge({
     openTerminalUpstream: (runtimeId, handlers, options) =>
       getAdapter().openTerminalUpstream(runtimeId, handlers, options),
-    isRuntimeActive: (runtimeId) => Boolean(runtimeService.getRuntime(runtimeId)),
+    isRuntimeActive: (runtimeId) => runtimeService.getRuntime(runtimeId)?.status === 'connected',
     isWorkspaceReady: (runtimeId) => Boolean(runtimeService.getRuntime(runtimeId)?.workspaceReady),
     refreshRuntimeAuth: async (runtimeId) => {
       await runtimeService.refreshRuntimeConnection(runtimeId);
@@ -161,7 +170,11 @@ export async function buildServerApp(options: ServerAppOptions = {}): Promise<Co
     getAdapter,
     runtimeService,
     eventBus,
-    onWorkspaceReady: (runtimeId) => terminalBridge.notifyWorkspaceReady(runtimeId),
+    onWorkspaceReady: (runtimeId) => {
+      terminalBridge.notifyWorkspaceReady(runtimeId);
+      runLifecycle.invalidateDriveFlush(runtimeId);
+      projects.resumeAuthorizedWorkspaces(runtimeId);
+    },
   });
 
   const trainingMonitor = new TrainingMonitorService({
@@ -176,6 +189,23 @@ export async function buildServerApp(options: ServerAppOptions = {}): Promise<Co
     getAdapter,
     driveSync,
   });
+  const workbenchStore = new WorkbenchStore(db);
+  const runLifecycle = new RunLifecycleService(workbenchStore, runtimeService, driveSync);
+  const remoteProjectFiles = new RemoteProjectFiles(getAdapter, driveSync);
+  const projectSync = new ProjectSyncService(workbenchStore, remoteProjectFiles);
+  const workflowJobs = new WorkflowJobs(workbenchStore,job=>{
+    if(job.status==='failed'&&job.runtimeId)eventBus.emit({type:'training.alert',runtimeId:job.runtimeId,level:'error',title:'项目任务阻塞',message:job.error??'Workspace operation failed'});
+    if(job.kind==='prepare'&&job.runtimeId&&['failed','cancelled','interrupted'].includes(job.status)) {
+      runtimeService.setDriveMounted(job.runtimeId,Boolean(runtimeService.getRuntime(job.runtimeId)?.driveMounted),false);
+      runtimeService.setWorkspacePhase(job.runtimeId,job.status==='cancelled'?'cancelled':'failed',job.error);
+    }
+  },runtimeId=>{
+    if(runtimeService.getRuntime(runtimeId)?.status!=='connected')throw new ColabApiError('VALIDATION_ERROR','Runtime is unavailable or releasing',409);
+  });
+  const projects = new ProjectService(workbenchStore, accounts, runtimeService, driveSync, projectSync, workflowJobs, runLifecycle);
+  const researchRuns = new ResearchRuns(runLifecycle,projects,runtimeService,getAdapter);
+  const activityCosts = new ActivityCosts(workbenchStore,runtimeService,workflowJobs,runLifecycle);
+  let costTimer:NodeJS.Timeout|undefined;
 
   const codexIntegration = new CodexIntegrationService({
     config,
@@ -286,6 +316,12 @@ export async function buildServerApp(options: ServerAppOptions = {}): Promise<Co
     terminalBridge,
     trainingMonitor,
     localFileSync,
+    workbenchStore,
+    runLifecycle,
+    projects,
+    workflowJobs,
+    researchRuns,
+    activityCosts,
     codexIntegration,
     desktopHooks: options.desktopHooks,
   };
@@ -294,6 +330,8 @@ export async function buildServerApp(options: ServerAppOptions = {}): Promise<Co
     return {
       ok: true,
       app: 'colab-deck',
+      version: '1.1.0',
+      workspaceSchemaVersion: 1,
       pid: process.pid,
       mockMode: db.getSettings().mockMode,
       timestamp: new Date().toISOString(),
@@ -301,6 +339,7 @@ export async function buildServerApp(options: ServerAppOptions = {}): Promise<Co
   });
 
   registerAuthRoutes(fastify, ctx);
+  registerProjectRoutes(fastify, ctx);
   registerRuntimeRoutes(fastify, ctx);
   registerDriveRoutes(fastify, ctx);
   registerLedgerRoutes(fastify, ctx);
@@ -320,6 +359,7 @@ export async function buildServerApp(options: ServerAppOptions = {}): Promise<Co
     for (const task of driveSync.listTransfers()) {
       sendJson({ type: 'transfer.updated', task });
     }
+    for(const pending of driveSync.listPendingAuthorizations())sendJson({type:'drive.auth_required',...pending});
     for (const notice of runtimeService.getRecentPreempted()) {
       sendJson({ type: 'runtime.preempted', notice });
     }
@@ -383,6 +423,8 @@ export async function buildServerApp(options: ServerAppOptions = {}): Promise<Co
   }
 
   const startBackgroundServices = () => {
+    costTimer ??= setInterval(()=>{activityCosts.sample();void driveSync.retryPendingAuthorizations();},15000);
+    researchRuns.startPolling();
     runtimeService.setBackgroundEnabled(true);
     ccuPoller.start();
     telemetryService.start();
@@ -404,6 +446,10 @@ export async function buildServerApp(options: ServerAppOptions = {}): Promise<Co
   const close = async () => {
     if (closed) return;
     closed = true;
+    await researchRuns.stop();
+    if(costTimer)clearInterval(costTimer);
+    await driveSync.stop();
+    await workflowJobs.stop();
     accounts.close();
     telemetryService.stop();
     ccuPoller.stop();

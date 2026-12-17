@@ -172,6 +172,9 @@ describe('Colab API XSSI stripping & Google RPC error mapping', () => {
     expect(
       mapGoogleRpcError(503, JSON.stringify({ error: { status: 'FAILED_PRECONDITION' } })).code,
     ).toBe('ACCELERATOR_UNAVAILABLE');
+    expect(mapGoogleRpcError(412, '<html>Precondition Failed</html>').code).toBe(
+      'ACCELERATOR_UNAVAILABLE',
+    );
     expect(mapGoogleRpcError(401, 'UNAUTHENTICATED').code).toBe('REAUTH_REQUIRED');
     expect(mapGoogleRpcError(404, 'NOT_FOUND').code).toBe('RUNTIME_NOT_FOUND');
   });
@@ -837,6 +840,25 @@ describe('Live production defaults & Colab v1/v2 wire protocol', () => {
     }
   });
 
+  it('refreshes from the account-scoped tunnel list and distinguishes missing VMs from lookup failures', async () => {
+    const v2 = new ColabV2Client();
+    const request = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(Response.json({ assignments: [{
+        endpoint: 't4-example', accelerator: 'T4', variant: 1,
+        runtimeProxyInfo: { url: 'https://example.invalid/', token: 'renewed', tokenExpiresInSeconds: 3600 },
+      }] }))
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(Response.json({}))
+      .mockResolvedValueOnce(Response.json({ assignments: [] }));
+
+    const refresh = () => v2.refreshRuntimeViaTunnel('oauth-token', 't4-example');
+    expect(await refresh()).toMatchObject({ id: 't4-example', proxyToken: 'renewed' });
+    expect(request.mock.calls[0][0]).toBe('https://colab.research.google.com/tun/m/assignments?authuser=0');
+    await expect(refresh()).rejects.toMatchObject({ code: 'INTERNAL_ERROR' });
+    await expect(refresh()).rejects.toMatchObject({ code: 'INTERNAL_ERROR' });
+    await expect(refresh()).rejects.toMatchObject({ code: 'RUNTIME_NOT_FOUND' });
+  });
+
   it('falls back to the OAuth tunnel assignment flow without ADC quota-project credentials', async () => {
     const requests: Array<{ url: string; method: string; headers: Headers }> = [];
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
@@ -1187,6 +1209,23 @@ describe('HelperKernelSession headers & stale kernelId recovery', () => {
         res.end();
         return;
       }
+      if (req.url?.startsWith('/tun/m/credentials-propagation/') && req.method === 'GET') {
+        res.setHeader('Content-Type', 'application/json');
+        res.end(`)]}'\n${JSON.stringify({ token: 'drive-propagation-token' })}`);
+        return;
+      }
+      if (req.url?.startsWith('/tun/m/credentials-propagation/') && req.method === 'POST') {
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'application/json');
+        res.end(
+          JSON.stringify({
+            success: false,
+            unauthorized_redirect_uri:
+              'https://accounts.google.com/o/oauth2/v2/auth?client_id=official&redirect_uri=https://colab.research.google.com',
+          }),
+        );
+        return;
+      }
       if (req.url === '/v1/credential-propagation:enable' && req.method === 'POST') {
         res.statusCode = 400;
         res.setHeader('Content-Type', 'application/json');
@@ -1286,7 +1325,7 @@ describe('HelperKernelSession headers & stale kernelId recovery', () => {
         colab_msg_id: 7,
       });
 
-      const v1 = new ColabV1Client(baseUrl);
+      const v1 = new ColabV1Client(baseUrl, baseUrl);
       const prop = await v1.enableCredentialPropagation({
         accessToken: 'tok-1',
         endpoint: 'm-s-abc123',

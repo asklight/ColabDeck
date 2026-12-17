@@ -219,7 +219,7 @@ export const ColabDeckProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               setPreemptedNotice(event.notice);
               pushToast(
                 'warning',
-                `实例 ${event.notice.accelerator} 已被远端回收，终端输出与云盘工作区已保留`,
+                `实例 ${event.notice.accelerator} 已被远端回收，请核对已持久化产物和恢复记录`,
               );
               break;
             case 'telemetry.tick':

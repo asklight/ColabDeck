@@ -129,7 +129,12 @@ export class CcuPollerService {
           };
         } catch {
           // The balance endpoint remains useful when the subscription endpoint
-          // is unavailable; keep showing the tier as unknown in that case.
+          // is unavailable. Preserve a previously verified tier so a transient
+          // Public API/quota failure does not erase the user's plan label.
+          const previousTier = this.accounts.getAccount(accountId)?.ccu?.subscriptionTier;
+          if (previousTier) {
+            resolvedCcu = { ...ccu, subscriptionTier: previousTier };
+          }
         }
       }
       this.db.updateAccountStatus(accountId, 'active', null);

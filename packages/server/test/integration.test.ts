@@ -2,9 +2,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { ServerEvent } from '@colab-deck/shared';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import { buildServerApp } from '../src/app.js';
+import { ColabApiError } from '../src/colab/errors.js';
 import { extractTarGzBuffer } from '../src/services/tar-archive.js';
 
 const tempDirs: string[] = [];
@@ -23,6 +24,49 @@ afterEach(() => {
 });
 
 describe('ColabDeck end-to-end integration', () => {
+  it('retains the VM and billing session across failed scheduled renewals and an unconfirmed release', async () => {
+    const app = await buildServerApp({
+      configOverrides: { dataDir: makeTempDir('colabdeck-renewal-'), initialMockMode: true },
+      startBackground: false,
+    });
+    try {
+      const result = await app.fastify.inject({
+        method: 'POST', url: '/api/runtimes/connect',
+        payload: { variant: 'GPU', accelerator: 'T4', fallbackAccelerators: [], retryOnUnavailable: false },
+      });
+      expect(result.statusCode).toBe(200);
+      const id = result.json().runtime.id;
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+      await app.runtimeService.refreshRuntimeConnection(id);
+      const renew = vi.spyOn(app.mockAdapter, 'refreshRuntimeConnection')
+        .mockRejectedValueOnce(new ColabApiError('INTERNAL_ERROR', 'Bad Request', 400))
+        .mockRejectedValueOnce(new ColabApiError('REAUTH_REQUIRED', 'Authentication expired', 401));
+
+      await vi.advanceTimersByTimeAsync(55 * 60_000);
+      expect(renew).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(renew).toHaveBeenCalledTimes(2);
+      expect(app.db.getManagedRuntimeRow(id)).toBeTruthy();
+      expect(app.db.getActiveSessionForRuntime(id)).toBeTruthy();
+      expect(app.runtimeService.getRecentPreempted()).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(renew).toHaveBeenCalledTimes(3);
+      expect(Date.parse(app.runtimeService.getRuntime(id)!.tokenExpiresAt)).toBeGreaterThan(Date.now() + 55 * 60_000);
+
+      vi.useRealTimers();
+      vi.spyOn(app.mockAdapter, 'deleteRuntime')
+        .mockRejectedValueOnce(new ColabApiError('RUNTIME_NOT_FOUND', 'Ambiguous delete response', 404));
+      await expect(app.runtimeService.disconnectRuntime(id)).rejects.toMatchObject({ code: 'RUNTIME_NOT_FOUND' });
+      expect(app.db.getActiveSessionForRuntime(id)).toBeTruthy();
+      await app.runtimeService.disconnectRuntime(id);
+      expect(app.runtimeService.getRuntime(id)).toBeNull();
+      expect(app.db.getActiveSessionForRuntime(id)).toBeFalsy();
+    } finally {
+      vi.useRealTimers();
+      await app.close();
+    }
+  });
+
   it('runs full lifecycle: CSRF guard -> fallback connect -> telemetry/kill -> drive mount & file CRUD -> terminal -> release -> ledger export', async () => {
     const dir = makeTempDir('colabdeck-e2e-');
     const app = await buildServerApp({
@@ -125,6 +169,11 @@ describe('ColabDeck end-to-end integration', () => {
       const mountData = (await mountRes.json()) as { status: string; consentUrl: string };
       expect(mountData.status).toBe('auth_required');
       expect(mountData.consentUrl).toContain('accounts.google.com');
+
+      const repeatedMount = await fetch(`${baseHttp}/api/runtimes/${runtime.id}/drive/mount`, {
+        method: 'POST',
+      });
+      expect(await repeatedMount.json()).toEqual(mountData);
 
       const contRes = await fetch(
         `${baseHttp}/api/runtimes/${runtime.id}/drive/auth-continue`,
@@ -429,7 +478,9 @@ describe('ColabDeck end-to-end integration', () => {
       expect(csvText).toContain(runtime.id);
       expect(csvText).toContain('manual_release');
 
-      expect(observedEvents.some((e) => e.type === 'drive.auth_required')).toBe(true);
+      const consentEvents = observedEvents.filter((e) => e.type === 'drive.auth_required');
+      expect(consentEvents.length).toBeGreaterThanOrEqual(2);
+      expect(consentEvents.filter((e) => e.isNewRequest)).toHaveLength(1);
     } finally {
       eventWs.close();
       await app.close();

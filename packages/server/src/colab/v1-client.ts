@@ -40,10 +40,21 @@ function normalizeTier(raw?: string): SubscriptionTier | null {
       return 'PAY_AS_YOU_GO';
     case 'NONE':
     case 'SUBSCRIPTION_TIER_NONE':
+    case 'FREE':
+    case 'SUBSCRIPTION_TIER_FREE':
+    case 'SUBSCRIPTION_TIER_UNSPECIFIED':
       return 'NONE';
     default:
       return null;
   }
+}
+
+function requireTier(raw?: string): SubscriptionTier {
+  const tier = normalizeTier(raw);
+  if (!tier) {
+    throw mapGoogleRpcError(502, `Colab returned an unknown subscription tier: ${raw || 'missing'}`);
+  }
+  return tier;
 }
 
 export function normalizeAccelerator(raw?: string): AcceleratorModel {
@@ -150,7 +161,129 @@ export class ColabV1Client {
     };
   }
 
+  /**
+   * Read the subscription from Colab's first-party user-info API. This is the
+   * endpoint used by the official Colab VS Code client; the Public API
+   * subscription resource is quota-project gated for many OAuth clients.
+   */
+  async getSubscription(accessToken: string): Promise<SubscriptionTier> {
+    const res = await this.httpClient.request(
+      `${this.baseUrl}/v1/user-info?get_ccu_consumption_info=true`,
+      {
+        method: 'GET',
+        headers: this.commonHeaders(accessToken),
+      },
+    );
+    if (!res.ok) throw mapGoogleRpcError(res.status, res.body);
+    const parsed = parseColabJson<{ subscriptionTier?: string }>(res.body);
+    return requireTier(parsed.subscriptionTier);
+  }
+
   async enableCredentialPropagation(params: {
+    accessToken: string;
+    endpoint: string;
+    dryRun: boolean;
+    authType?: 'dfs_ephemeral' | 'auth_user_ephemeral';
+  }): Promise<CredentialPropagationResult> {
+    // DriveFS still uses the legacy tunnel credential propagation protocol.
+    // The public API equivalent requires an allowlisted quota project and
+    // rejects the bundled Colab CLI OAuth client with an ADC quota-project
+    // error. Mirror the official Colab CLI: GET a short-lived propagation
+    // token, then POST it back as multipart form data.
+    const legacyResult = await this.enableLegacyCredentialPropagation(params);
+    if (legacyResult) return legacyResult;
+
+    // Keep compatibility with older test doubles and deployments that do not
+    // expose the tunnel endpoint yet.
+    return this.enablePublicCredentialPropagation(params);
+  }
+
+  private async enableLegacyCredentialPropagation(params: {
+    accessToken: string;
+    endpoint: string;
+    dryRun: boolean;
+    authType?: 'dfs_ephemeral' | 'auth_user_ephemeral';
+  }): Promise<CredentialPropagationResult | null> {
+    const query = new URLSearchParams({
+      authuser: '0',
+      authtype: params.authType ?? 'dfs_ephemeral',
+      version: '2',
+      dryrun: 'true',
+      propagate: 'true',
+      record: 'false',
+    });
+    const url = `${this.sessionBaseUrl}/tun/m/credentials-propagation/${encodeURIComponent(params.endpoint)}?${query}`;
+    const headers = this.commonHeaders(params.accessToken);
+    const tokenResponse = await this.httpClient.request(url, { method: 'GET', headers });
+
+    // Older Colab deployments may not expose this route. Signal the caller to
+    // use the public API compatibility path in that case.
+    if (tokenResponse.status === 404 || tokenResponse.status === 405) return null;
+    if (!tokenResponse.ok) throw mapGoogleRpcError(tokenResponse.status, tokenResponse.body);
+
+    let tokenPayload: { token?: unknown; unauthorized_redirect_uri?: unknown };
+    try {
+      tokenPayload = parseColabJson<typeof tokenPayload>(tokenResponse.body);
+    } catch {
+      throw mapGoogleRpcError(tokenResponse.status, tokenResponse.body);
+    }
+    const token = typeof tokenPayload.token === 'string' ? tokenPayload.token : '';
+    if (!token) {
+      const consentUrl =
+        typeof tokenPayload.unauthorized_redirect_uri === 'string'
+          ? tokenPayload.unauthorized_redirect_uri
+          : undefined;
+      if (consentUrl) return { consentRequired: true, consentUrl };
+      throw new ColabApiError('INTERNAL_ERROR', 'Colab did not return a Drive propagation token', 502);
+    }
+
+    const form = new FormData();
+    form.append('file_id', 'empty.ipynb');
+    const propagationQuery = new URLSearchParams(query);
+    propagationQuery.set('dryrun', String(params.dryRun));
+    const propagationResponse = await this.httpClient.request(
+      `${this.sessionBaseUrl}/tun/m/credentials-propagation/${encodeURIComponent(params.endpoint)}?${propagationQuery}`,
+      {
+        method: 'POST',
+        headers: { ...headers, 'x-goog-colab-token': token },
+        body: form,
+      },
+      false,
+    );
+
+    let propagationPayload: {
+      success?: unknown;
+      unauthorized_redirect_uri?: unknown;
+      error?: unknown;
+    } = {};
+    try {
+      propagationPayload = parseColabJson<typeof propagationPayload>(propagationResponse.body);
+    } catch {
+      if (!propagationResponse.ok) {
+        throw mapGoogleRpcError(propagationResponse.status, propagationResponse.body);
+      }
+    }
+    const consentUrl =
+      typeof propagationPayload.unauthorized_redirect_uri === 'string'
+        ? propagationPayload.unauthorized_redirect_uri
+        : undefined;
+    if (consentUrl) return { consentRequired: true, consentUrl };
+    if (!propagationResponse.ok) {
+      throw mapGoogleRpcError(propagationResponse.status, propagationResponse.body);
+    }
+    if (propagationPayload.success === false) {
+      throw new ColabApiError(
+        'INTERNAL_ERROR',
+        typeof propagationPayload.error === 'string'
+          ? propagationPayload.error
+          : 'Google Drive credential propagation failed',
+        502,
+      );
+    }
+    return { consentRequired: false };
+  }
+
+  private async enablePublicCredentialPropagation(params: {
     accessToken: string;
     endpoint: string;
     dryRun: boolean;

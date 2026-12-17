@@ -31,6 +31,7 @@ export const TopToolbar: React.FC<{
   onOpenAccounts: () => void;
   onOpenLedger: () => void;
   onOpenLaunch: () => void;
+  onOpenProjects: () => void;
 }> = ({
   showSidebar,
   onToggleSidebar,
@@ -39,6 +40,7 @@ export const TopToolbar: React.FC<{
   onOpenAccounts,
   onOpenLedger,
   onOpenLaunch,
+  onOpenProjects,
 }) => {
   const {
     accounts,
@@ -305,6 +307,7 @@ export const TopToolbar: React.FC<{
 
       {/* Right: Codex Status, Ledger, Refresh, Layout Toggles */}
       <div className="flex shrink-0 items-center gap-2">
+        <button type="button" onClick={onOpenProjects} className="rounded border border-slate-300 bg-white px-3 py-1 text-[13px] font-medium hover:border-blue-500">项目</button>
         <button
           type="button"
           title={codexTooltip}

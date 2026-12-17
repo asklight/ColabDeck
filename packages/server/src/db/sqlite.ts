@@ -136,6 +136,14 @@ export class ColabDeckDb {
         key TEXT PRIMARY KEY,
         value_json TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS workbench_records (
+        kind TEXT NOT NULL,
+        id TEXT NOT NULL,
+        value_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (kind, id)
+      );
     `);
   }
 

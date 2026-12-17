@@ -34,6 +34,13 @@ interface PendingExecution {
   timer?: NodeJS.Timeout;
 }
 
+interface QueuedExecution {
+  priority: 'high' | 'normal';
+  run: () => Promise<{ stdout: string; stderr: string; error?: string }>;
+  resolve: (result: { stdout: string; stderr: string; error?: string }) => void;
+  reject: (err: Error) => void;
+}
+
 export interface DeepTelemetryResult {
   gpus: GpuDeviceMetrics[];
   processes: CudaProcessInfo[];
@@ -41,57 +48,8 @@ export interface DeepTelemetryResult {
   hasActiveWorkload: boolean;
 }
 
-export const PERSISTENT_WORKSPACE_SETUP_PY = `
-import glob, os, shutil, subprocess
-
-def _colabdeck_setup_workspace():
-    drive_root = "/content/drive/MyDrive" if os.path.isdir("/content/drive/MyDrive") else (
-        "/content/drive/My Drive" if os.path.isdir("/content/drive/My Drive") else None
-    )
-    if not drive_root:
-        return False
-    target = os.path.join(drive_root, "ColabDeck", "workspace")
-    os.makedirs(target, exist_ok=True)
-    ws_link = "/content/workspace"
-    if os.path.islink(ws_link):
-        if os.path.realpath(ws_link) != os.path.realpath(target):
-            os.unlink(ws_link)
-            os.symlink(target, ws_link)
-    elif os.path.isdir(ws_link):
-        for entry in os.listdir(ws_link):
-            src = os.path.join(ws_link, entry)
-            dst = os.path.join(target, entry)
-            if not os.path.exists(dst):
-                shutil.move(src, dst)
-        shutil.rmtree(ws_link, ignore_errors=True)
-        if not os.path.exists(ws_link):
-            os.symlink(target, ws_link)
-    elif not os.path.exists(ws_link):
-        os.symlink(target, ws_link)
-
-    bashrc_path = os.path.expanduser("~/.bashrc")
-    snippet = '# colabdeck-workspace\\nif [ -d /content/workspace ] && [ "$PWD" = "/content" ]; then cd /content/workspace; fi\\n'
-    try:
-        existing = ""
-        if os.path.isfile(bashrc_path):
-            with open(bashrc_path, "r", encoding="utf-8", errors="ignore") as f:
-                existing = f.read()
-        if "# colabdeck-workspace" not in existing:
-            with open(bashrc_path, "a", encoding="utf-8") as f:
-                if existing and not existing.endswith("\\n"):
-                    f.write("\\n")
-                f.write(snippet)
-    except Exception:
-        pass
-
-    for sock in [None] + sorted(set(glob.glob("/tmp/tmux-*/*"))):
-        base = ["tmux", "-S", sock] if sock else ["tmux"]
-        try:
-            subprocess.run(base + ["set-option", "-g", "default-path", "/content/workspace"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
-        except Exception:
-            pass
-    return True
-`;
+export { WORKSPACE_PY as PERSISTENT_WORKSPACE_SETUP_PY } from './workspace-scripts.js';
+import { WORKSPACE_PY as PERSISTENT_WORKSPACE_SETUP_PY } from './workspace-scripts.js';
 
 function toWebSocketUrl(baseUrl: string, pathSuffix: string): string {
   const url = new URL(baseUrl);
@@ -112,6 +70,11 @@ export class HelperKernelSession {
   private helperPid: number | null = null;
   private connectPromise: Promise<void> | null = null;
   private pendingExecutions = new Map<string, PendingExecution>();
+  // Jupyter kernels execute cells serially. Queue requests here so periodic
+  // telemetry/keep-alive work cannot race a user background command. High
+  // priority user operations jump ahead of queued background telemetry.
+  private executionQueue: QueuedExecution[] = [];
+  private executionActive = false;
   private readonly handshakeTimeoutMs: number;
 
   constructor(params: {
@@ -430,6 +393,7 @@ export class HelperKernelSession {
       return;
     }
 
+    const pendingKey = parentId;
     const pending = this.pendingExecutions.get(parentId);
     if (!pending) return;
 
@@ -477,7 +441,7 @@ export class HelperKernelSession {
 
     if (msgType === 'execute_reply') {
       pending.hasActivity = true;
-      this.pendingExecutions.delete(parentId);
+      this.pendingExecutions.delete(pendingKey);
       if (pending.timer) clearTimeout(pending.timer);
       const status = String(msg.content?.status || 'ok');
       pending.resolve({
@@ -562,14 +526,14 @@ export class HelperKernelSession {
     });
   }
 
-  async executePython(
+  private async runExecuteWithRecovery(
     code: string,
     options: {
       onStdout?: (chunk: string) => void;
       onStderr?: (chunk: string) => void;
       onColabAuthRequest?: (colabMsgId: number, authType: EphemeralAuthType) => void;
       timeoutMs?: number;
-    } = {},
+    },
   ): Promise<{ stdout: string; stderr: string; error?: string }> {
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
@@ -596,6 +560,44 @@ export class HelperKernelSession {
       }
     }
     throw new Error('Helper kernel execution failed');
+  }
+
+  private drainExecutionQueue(): void {
+    if (this.executionActive) return;
+    const highIndex = this.executionQueue.findIndex((item) => item.priority === 'high');
+    const index = highIndex >= 0 ? highIndex : 0;
+    const task = this.executionQueue.splice(index, 1)[0];
+    if (!task) return;
+    this.executionActive = true;
+    void task
+      .run()
+      .then(task.resolve, task.reject)
+      .finally(() => {
+        this.executionActive = false;
+        this.drainExecutionQueue();
+      });
+  }
+
+  async executePython(
+    code: string,
+    options: {
+      onStdout?: (chunk: string) => void;
+      onStderr?: (chunk: string) => void;
+      onColabAuthRequest?: (colabMsgId: number, authType: EphemeralAuthType) => void;
+      timeoutMs?: number;
+      priority?: 'high' | 'normal';
+    } = {},
+  ): Promise<{ stdout: string; stderr: string; error?: string }> {
+    const { priority = 'high', ...runOptions } = options;
+    return new Promise((resolve, reject) => {
+      this.executionQueue.push({
+        priority,
+        run: () => this.runExecuteWithRecovery(code, runOptions),
+        resolve,
+        reject,
+      });
+      this.drainExecutionQueue();
+    });
   }
 
   async disableTmuxStatusBar(): Promise<void> {
@@ -805,7 +807,7 @@ print(json.dumps({"ok": bool(_colabdeck_setup_workspace())}))
       headers: this.headers(),
     }).catch(() => undefined);
     if (this.pendingExecutions.size === 0) {
-      await this.executePython('pass', { timeoutMs: 10_000 }).catch(() => undefined);
+      await this.executePython('pass', { timeoutMs: 10_000, priority: 'normal' }).catch(() => undefined);
     }
   }
 
@@ -921,7 +923,7 @@ if not has_active:
 
 print(json.dumps({"gpus": gpus, "processes": processes, "helperPid": os.getpid(), "hasActiveWorkload": bool(has_active)}))
 `;
-    const res = await this.executePython(script, { timeoutMs: 15_000 });
+    const res = await this.executePython(script, { timeoutMs: 15_000, priority: 'normal' });
     const line = res.stdout
       .trim()
       .split(/\r?\n/)
@@ -1300,6 +1302,9 @@ finally:
       pending.reject(new Error('Helper kernel closed'));
     }
     this.pendingExecutions.clear();
+    for (const task of this.executionQueue.splice(0)) {
+      task.reject(new Error('Helper kernel closed'));
+    }
     if (this.ws) {
       safeCloseWebSocket(this.ws, 'close');
       this.ws = null;

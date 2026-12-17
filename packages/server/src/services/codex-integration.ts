@@ -151,9 +151,13 @@ description: 通过本机 ColabDeck 桌面端自动化操控 Google Colab GPU/TP
    - **长耗时训练值守**：启动训练后，循环调用 \`watch_training\`（每次可等待 20~60 秒，传入上次返回的 \`sinceSeq\` 避免重复读旧日志）。该工具会自动折叠 \`tqdm\` 进度条刷屏并剥离 ANSI 颜色码，捕获到异常（CUDA OOM / Traceback / NaN）、实例被抢占或训练完成时会立刻唤醒返回并触发桌面系统通知。
    - **旁路诊断不打断前台**：训练在前台终端跑着时，如需查目录、读完整日志、看进程或修改小脚本，请使用 \`exec_background\` 在后台辅助通道执行，不要往正在跑训练的前台终端硬塞命令。
 4. **Google Drive 挂载授权**：调用 \`mount_drive\` 若返回需要授权（\`auth_required\`），桌面端会自动弹出系统浏览器授权页。提示用户点击“允许”后，调用 \`continue_drive_auth\` 完成挂载。
-5. **异常与算力释放策略**：
-   - **训练报错时保留算力卡**，第一时间读取堆栈诊断原因、修改代码或调整参数后重跑。
-   - **训练正常完成时默认保留算力卡**，并按需用 \`download_to_local_path\` 将模型权重、图表或日志下载回本机。仅在用户明确交代“跑完关机 / 释放算力”时，才调用 \`disconnect_runtime\` 释放实例。
+5. **项目入口**：先调用 \`list_projects\` 与 \`get_project_status\`。项目配置包含账号、Drive 路径、include/exclude、环境命令、产物清单、预算和释放授权。使用 \`save_project\` 保存用户指定的配置。新卡申请需要 \`prepare_project\` 的 \`allowAllocate=true\`。优先复用用户选定且符合账号及任务条件的实例。
+6. **准备与同步**：\`prepare_project\` 返回 job ID。使用 \`get_workflow_job\` 跟踪连接、挂载、授权、恢复和哈希验证。遇到 auth_required，按正常 Google 流程完成授权，调用 \`continue_drive_auth\` 后查询原 job，已自动续跑时继续等待；桌面重启导致 interrupted 时，带原 runtimeId 和 runId 重试准备。同步预览使用 \`sync_project\`，确认清单后传 previewId 执行。相同哈希复用，冲突需要处理，云端额外文件保留。assetsPath 可以关联已有 Drive 资产目录。
+7. **正式运行**：工作区就绪后调用 \`start_run\`，命令在该 run 的工作区执行，返回 job ID。输入代码和数据身份在启动前重新核验。用 \`refresh_run\` 读取明确的进程状态和退出码，用 \`read_run_logs\` 读取受管运行日志。通过共享终端启动的训练可使用 \`watch_training\` 诊断。终端安静或 GPU 空闲仅用于诊断。
+8. **Checkpoint 与交付**：任务结束写文件后关闭句柄并原子重命名，再执行 \`python .colabdeck/commit_artifacts.py .colabdeck/checkpoint.json checkpoint.pt\` 提交 checkpoint 清单。最终结果使用配置的 finalManifest（默认 .colabdeck/final.json），例如 \`python .colabdeck/commit_artifacts.py .colabdeck/final.json result.json\`。清单绑定 runId、输入哈希和项目版本，列出文件大小与 SHA-256。运行环境提供 COLABDECK_RUN_ID、COLABDECK_INPUT_HASH、COLABDECK_PROJECT_REVISION、COLABDECK_CHECKPOINT_DIR、COLABDECK_PERSIST_ROOT。提交脚本会直接将完整产物持久化至 Drive，checkpoint 成功后才更新恢复指针；桌面轮询和 \`persist_run\` 可再次核验。最终交付还会保存日志、环境及输入身份并下载所需文件。
+9. **完成与资源策略**：\`finalize_run\` 根据用户配置的 manual、after_verified 或 delayed 策略处理。自动释放需要明确授权、实例归属、全部任务结束、活动传输结束、Drive 产物和本地交付核验通过，随后正常 flush Drive 并核对远端释放。\`set_run_release_policy\` 可以在宽限期暂停自动释放。进程失败或预算超限时记录错误和恢复位置，只有配置 resumeCommand、retryLimit 且存在已提交 checkpoint 时才有限重试。受管命令的远端监督进程在桌面离线时仍执行计算时限；maxCcu 按参考费率估算，不是账号扣费硬上限。未保存数据会阻止自动释放并报告阻塞。实例回收后可将原 runId 交给 prepare_project，在新实例重新配置环境并恢复已验证输入和 checkpoint。
+10. **取消与旁路诊断**：使用 \`cancel_workflow_job\` 取消准备、同步或持久化操作。运行中的训练通过旁路 exec_background、遥测和状态记录诊断，避免干扰前台。取消准备任务可能保留已申请的实例，查询状态后按已授权策略处理。
+
 `;
 
 const COLABDECK_OPENAI_YAML = `interface:

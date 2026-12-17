@@ -245,6 +245,7 @@ app.whenReady().then(async () => {
   const googleSession = session.fromPartition('colabdeck-google');
 
   serverApp = await buildServerApp({
+    startBackground: false,
     googleFetch: (input, init) => googleSession.fetch(
       input instanceof URL ? input.toString() : input,
       { ...init, credentials: 'omit' },
@@ -262,6 +263,10 @@ app.whenReady().then(async () => {
     },
     desktopHooks: {
       onOpenExternal: (url) => {
+        // Existing MCP sessions may still request a Drive page opened by the desktop event.
+        if (serverApp?.driveSync.listPendingAuthorizations().some((auth) => auth.consentUrl === url)) {
+          return;
+        }
         void shell.openExternal(url);
       },
       onFocusWindow: () => {
@@ -304,19 +309,25 @@ app.whenReady().then(async () => {
         ev.notice.reason,
         windowIconPath,
       );
-    } else if (ev.type === 'drive.auth_required') {
-      if (!mainWindow || !mainWindow.isVisible()) {
+    } else if (
+      ev.type === 'drive.auth_required' &&
+      ev.isNewRequest &&
+      !serverApp?.getAdapter().isMock
+    ) {
+      void shell.openExternal(ev.consentUrl).catch(() => {
+        focusMainWindow();
         showDesktopNotification(
           'ColabDeck · 需要 Google Drive 挂载授权',
-          '请在授权页面点击“允许”，然后让 Codex 或点击界面完成挂载。',
+          '未能打开默认浏览器，请在工作台重新打开授权页。',
           windowIconPath,
         );
-      }
+      });
     }
   });
 
   createTray(trayIconPath, windowIconPath);
   createMainWindow(!startHidden);
+  serverApp.startBackgroundServices();
 
   process.on('SIGINT', () => {
     void quitCompletely();

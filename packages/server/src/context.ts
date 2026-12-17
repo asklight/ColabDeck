@@ -5,6 +5,12 @@ import type { MockColabAdapter } from './colab/mock-adapter.js';
 import type { TerminalBridge } from './colab/terminal-bridge.js';
 import type { ServerConfig } from './config.js';
 import type { ColabDeckDb } from './db/sqlite.js';
+import type { WorkbenchStore } from './db/workbench-store.js';
+import type { RunLifecycleService } from './services/run-lifecycle.js';
+import type { ProjectService } from './services/projects.js';
+import type { WorkflowJobs } from './services/workflow-jobs.js';
+import type { ResearchRuns } from './services/research-runs.js';
+import type { ActivityCosts } from './services/activity-costs.js';
 import type { CcuPollerService } from './services/ccu-poller.js';
 import type { CodexIntegrationService } from './services/codex-integration.js';
 import type { DriveSyncService } from './services/drive-sync.js';
@@ -23,6 +29,12 @@ export interface DesktopHooks {
 export interface AppContext {
   config: ServerConfig;
   db: ColabDeckDb;
+  workbenchStore: WorkbenchStore;
+  runLifecycle: RunLifecycleService;
+  projects: ProjectService;
+  workflowJobs: WorkflowJobs;
+  researchRuns: ResearchRuns;
+  activityCosts: ActivityCosts;
   eventBus: EventBus;
   accounts: AccountManager;
   helperKernels: HelperKernelManager;

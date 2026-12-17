@@ -169,7 +169,7 @@ export const MonitorSidebar: React.FC = () => {
                 }`}
               >
                 <HardDrive className="h-3.5 w-3.5" />
-                {selectedRuntime.driveMounted ? '工作区已挂载 (/content/workspace)' : '云盘挂载中 / 未挂载'}
+                {selectedRuntime.driveMounted ? 'Drive 已核验' : 'Drive 未就绪'} · {selectedRuntime.workspaceReady ? '工作区已核验' : (selectedRuntime.workspacePhase ?? '等待准备')}
               </span>
             </div>
           </div>

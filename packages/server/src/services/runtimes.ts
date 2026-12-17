@@ -14,6 +14,7 @@ import type { AccountManager } from '../auth/manager.js';
 import type { ColabBackendAdapter } from '../colab/adapter.js';
 import { ColabApiError } from '../colab/errors.js';
 import { ConnectionRefresher } from '../colab/refresher.js';
+import type { ColabRuntimeRecord } from '../colab/v2-client.js';
 import type { ColabDeckDb } from '../db/sqlite.js';
 import type { CcuPollerService } from './ccu-poller.js';
 import type { EventBus } from './event-bus.js';
@@ -64,16 +65,9 @@ export class RuntimeService {
 
     this.refresher = new ConnectionRefresher({
       onRefresh: async (runtimeId) => {
-        try {
-          const updated = await this.refreshRuntimeConnection(runtimeId);
-          return { tokenExpiresAt: updated.tokenExpiresAt };
-        } catch (err) {
-          if (err instanceof ColabApiError && (err.code === 'RUNTIME_NOT_FOUND' || err.code === 'REAUTH_REQUIRED')) {
-            await this.handleRuntimePreempted(runtimeId);
-            return null;
-          }
-          throw err;
-        }
+        if (!this.getRuntime(runtimeId)) return null;
+        const updated = await this.refreshRuntimeConnection(runtimeId);
+        return { tokenExpiresAt: updated.tokenExpiresAt };
       },
       onError: () => {
         // Ignore transient refresh failure; next poll or request will reconcile
@@ -127,8 +121,10 @@ export class RuntimeService {
         endpoint: row.endpoint,
         baseUrl: row.base_url,
         tokenExpiresAt: row.token_expiry,
-        driveMounted: row.drive_mounted === 1,
-        workspaceReady: row.drive_mounted === 1,
+        // Persisted flags are hints. Re-probe each runtime after a restart.
+        driveMounted: false,
+        workspaceReady: false,
+        workspacePhase: 'connected',
         createdAt: row.created_at,
       };
       this.managedRuntimes.set(rt.id, rt);
@@ -180,6 +176,14 @@ export class RuntimeService {
   getRuntime(runtimeId: string): RuntimeInstance | null {
     const rt = this.managedRuntimes.get(runtimeId) ?? this.externalRuntimes.get(runtimeId);
     return rt ? { ...rt } : null;
+  }
+
+  setWorkspacePhase(runtimeId: string, phase: NonNullable<RuntimeInstance['workspacePhase']>, error?: string): void {
+    const rt = this.managedRuntimes.get(runtimeId) ?? this.externalRuntimes.get(runtimeId);
+    if (!rt) return;
+    rt.workspacePhase = phase;
+    rt.workspaceError = error;
+    this.eventBus.emit({ type: 'runtimes.updated', runtimes: this.getAllRuntimes() });
   }
 
   getManagedRuntimes(): RuntimeInstance[] {
@@ -508,6 +512,8 @@ export class RuntimeService {
   }
 
   async refreshRuntimeConnection(runtimeId: string): Promise<RuntimeInstance> {
+    if (this.releaseFlights.has(runtimeId) || this.getRuntime(runtimeId)?.status === 'releasing')
+      throw new ColabApiError('VALIDATION_ERROR', 'Runtime release is in progress', 409);
     const managed = this.managedRuntimes.get(runtimeId);
     const external = this.externalRuntimes.get(runtimeId);
     const existing = managed ?? external;
@@ -516,7 +522,20 @@ export class RuntimeService {
     }
 
     const adapter = this.getAdapter();
-    const refreshed = await adapter.refreshRuntimeConnection(existing.accountId, runtimeId);
+    let refreshed: ColabRuntimeRecord;
+    try {
+      refreshed = await adapter.refreshRuntimeConnection(existing.accountId, runtimeId);
+    } catch (err) {
+      if (err instanceof ColabApiError && err.code === 'RUNTIME_NOT_FOUND') {
+        await this.handleRuntimePreempted(runtimeId);
+        throw new ColabApiError(
+          'RUNTIME_NOT_FOUND',
+          'Colab 运行时已过期或被回收，请重新开机',
+          404,
+        );
+      }
+      throw err;
+    }
     if (managed) {
       this.db.updateRuntimeProxyToken(runtimeId, refreshed.proxyToken, refreshed.tokenExpiresAt);
     } else if (external && refreshed.proxyToken) {
@@ -524,7 +543,7 @@ export class RuntimeService {
     }
     existing.baseUrl = refreshed.baseUrl || existing.baseUrl;
     existing.tokenExpiresAt = refreshed.tokenExpiresAt;
-    existing.status = 'connected';
+    if (existing.status !== 'releasing') existing.status = 'connected';
 
     await adapter.onRuntimeTokenRefreshed?.(runtimeId, existing.baseUrl, refreshed.proxyToken);
     await this.onTokenRefreshedHook?.(runtimeId);
@@ -533,7 +552,13 @@ export class RuntimeService {
     return this.getRuntime(runtimeId)!;
   }
 
-  async disconnectRuntime(runtimeId: string, stopReason = 'manual_release'): Promise<void> {
+  private readonly releaseFlights=new Map<string,Promise<void>>();
+  disconnectRuntime(runtimeId:string,stopReason='manual_release',beforeDelete?:()=>Promise<void>):Promise<void> {
+    const existing=this.releaseFlights.get(runtimeId);if(existing)return existing;
+    const flight=this.releaseRuntime(runtimeId,stopReason,beforeDelete).finally(()=>this.releaseFlights.delete(runtimeId));
+    this.releaseFlights.set(runtimeId,flight);return flight;
+  }
+  private async releaseRuntime(runtimeId: string, stopReason: string,beforeDelete?:()=>Promise<void>): Promise<void> {
     const managed = this.managedRuntimes.get(runtimeId);
     const external = this.externalRuntimes.get(runtimeId);
     const target = managed ?? external;
@@ -551,17 +576,31 @@ export class RuntimeService {
     const auth = this.getRuntimeProxyAuth(runtimeId);
     const proxyToken = auth?.proxyToken ?? this.db.getRuntimeProxyToken(runtimeId);
     try {
-      await adapter.deleteRuntime(
-        target.accountId,
-        target.id,
-        proxyToken ? { baseUrl: target.baseUrl, proxyToken } : undefined,
-      );
-    } catch (err) {
-      if (!(err instanceof ColabApiError && err.code === 'RUNTIME_NOT_FOUND')) {
-        target.status = 'connected';
-        this.eventBus.emit({ type: 'runtimes.updated', runtimes: this.getAllRuntimes() });
-        throw err;
+      await beforeDelete?.();
+      try {
+        await adapter.deleteRuntime(
+          target.accountId,
+          target.id,
+          proxyToken ? { baseUrl: target.baseUrl, proxyToken } : undefined,
+        );
+      } catch (err) {
+        if (!(err instanceof ColabApiError && err.code === 'RUNTIME_NOT_FOUND')) throw err;
+        const remaining = await adapter.listRuntimes(target.accountId);
+        if (remaining.some((r) => r.id === target.id || r.endpoint === target.endpoint)) throw err;
       }
+      let remaining = await adapter.listRuntimes(target.accountId);
+      for(let check=1;check<=2&&remaining.some(r=>r.id===target.id||r.endpoint===target.endpoint);check++){
+        await new Promise(resolve=>setTimeout(resolve,500*check));
+        remaining=await adapter.listRuntimes(target.accountId);
+      }
+      if (remaining.some((r) => r.id === target.id || r.endpoint === target.endpoint)) {
+        throw new Error('Remote runtime still exists after release; local billing session retained');
+      }
+    } catch (err) {
+      target.status = 'connected';
+      this.refresher.schedule(runtimeId, target.tokenExpiresAt);
+      this.eventBus.emit({ type: 'runtimes.updated', runtimes: this.getAllRuntimes() });
+      throw err;
     }
     await adapter.onRuntimeDisconnected?.(runtimeId).catch(() => undefined);
 

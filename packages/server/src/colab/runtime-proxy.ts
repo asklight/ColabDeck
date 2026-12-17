@@ -208,6 +208,15 @@ export class RuntimeProxyClient {
     };
   }
 
+  async *readFileStream(baseUrl:string,proxyToken:string,filePath:string,signal?:AbortSignal):AsyncIterable<Buffer> {
+    const res=await fetch(baseUrl+'/files/'+encodeContentsPath(filePath)+'?download=1',{headers:this.headers(proxyToken),signal});
+    if(!res.ok||!res.body)throw new Error('Streaming download HTTP '+res.status);
+    const reader=res.body.getReader();
+    try{
+      while(true){const part=await reader.read();if(part.done)break;yield Buffer.from(part.value);}
+    }finally{await reader.cancel();reader.releaseLock();}
+  }
+
   private async putContentChunk(
     baseUrl: string,
     proxyToken: string,

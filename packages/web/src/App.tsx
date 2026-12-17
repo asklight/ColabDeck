@@ -9,6 +9,7 @@ import { LedgerModal } from './components/LedgerModal';
 import { MonitorSidebar } from './components/MonitorSidebar';
 import { TerminalWorkspace } from './components/TerminalWorkspace';
 import { TopToolbar } from './components/TopToolbar';
+import { ProjectsPanel } from './components/ProjectsPanel';
 
 const Workbench: React.FC = () => {
   const { toasts, dismissToast } = useColabDeck();
@@ -22,6 +23,7 @@ const Workbench: React.FC = () => {
   const [accountsOpen, setAccountsOpen] = useState(false);
   const [ledgerOpen, setLedgerOpen] = useState(false);
   const [launchOpen, setLaunchOpen] = useState(false);
+  const [projectsOpen, setProjectsOpen] = useState(false);
 
   useEffect(() => {
     if (!dragging) return;
@@ -62,6 +64,7 @@ const Workbench: React.FC = () => {
         onOpenAccounts={() => setAccountsOpen(true)}
         onOpenLedger={() => setLedgerOpen(true)}
         onOpenLaunch={() => setLaunchOpen(true)}
+        onOpenProjects={() => setProjectsOpen(true)}
       />
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -111,6 +114,7 @@ const Workbench: React.FC = () => {
       <LedgerModal open={ledgerOpen} onClose={() => setLedgerOpen(false)} />
       <LaunchModal open={launchOpen} onClose={() => setLaunchOpen(false)} />
       <DriveConsentModal />
+      <ProjectsPanel open={projectsOpen} onClose={() => setProjectsOpen(false)} />
 
       {/* Toast Stack */}
       <div className="fixed bottom-4 right-4 z-50 space-y-2">

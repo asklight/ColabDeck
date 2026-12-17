@@ -50,6 +50,23 @@ async function createApp() {
 }
 
 describe('Session CCU endpoint', () => {
+  it('reads the subscription tier from the official Colab user-info endpoint', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(
+      `)]}'\n${JSON.stringify({ subscriptionTier: 'SUBSCRIPTION_TIER_PRO_PLUS' })}`,
+    ));
+    await expect(new ColabV1Client().getSubscription('synthetic-access')).resolves.toBe('PRO_PLUS');
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://colab.pa.googleapis.com/v1/user-info?get_ccu_consumption_info=true',
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          Authorization: 'Bearer synthetic-access',
+          'X-Colab-Client-Agent': 'vscode',
+        }),
+        signal: expect.any(AbortSignal),
+      }),
+    );
+  });
+
   it.each([200, 0])('reads a %s balance without inferring a subscription tier', async (balance) => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(
       `)]}'\n${JSON.stringify({
@@ -128,6 +145,17 @@ describe('CCU refresh error visibility and recovery', () => {
       expect(getUserInfo).toHaveBeenCalledTimes(1);
     } finally { release(ccu); await app.ccuPoller.refreshAccountNow('first'); }
   });
+
+  it('preserves a previously verified subscription tier when tier refresh is temporarily unavailable', async () => {
+    const app = await createApp();
+    app.db.updateAccountCcu('first', { ...ccu, subscriptionTier: 'PRO' });
+    vi.spyOn(app.getAdapter(), 'getUserInfo').mockResolvedValue(ccu);
+    vi.spyOn(app.getAdapter(), 'getSubscription').mockRejectedValue(new Error('quota unavailable'));
+
+    await app.ccuPoller.refreshAccountNow('first');
+    expect(app.accounts.getAccount('first')?.ccu?.subscriptionTier).toBe('PRO');
+  });
+
   it('returns partial failures, retains the last balance and clears the error on recovery', async () => {
     const app = await createApp();
     const getUserInfo = vi.spyOn(app.getAdapter(), 'getUserInfo').mockImplementation(async (id) => {
