@@ -14,6 +14,8 @@ export const ConnectRuntimeSchema = z.object({
   retryOnUnavailable: z.boolean().default(false),
   retryIntervalSec: z.number().int().min(3).max(300).default(10),
   maxRetryAttempts: z.number().int().min(1).max(60).default(6),
+  waitForDriveMount: z.boolean().optional(),
+  driveMountWaitTimeoutMs: z.number().int().min(3000).max(120000).optional(),
 });
 
 export const KillProcessSchema = z.object({
@@ -24,8 +26,35 @@ export const UpdateSettingsSchema = z.object({
   mockMode: z.boolean().optional(),
   colabOAuthClientId: z.string().max(256).optional(),
   colabOAuthClientSecret: z.string().max(256).optional(),
+  driveOAuthClientId: z.string().max(256).optional(),
+  driveOAuthClientSecret: z.string().max(256).optional(),
   ccuPollIntervalSec: z.number().int().min(15).max(600).optional(),
   telemetryIntervalSec: z.number().int().min(2).max(60).optional(),
+});
+
+export const StartDriveOAuthSchema = z.object({
+  accountId: z.string().min(1).nullable().optional(),
+  label: z.string().min(1).max(80).optional(),
+  isDefault: z.boolean().optional(),
+  clientId: z.string().max(256).optional(),
+  clientSecret: z.string().max(256).optional(),
+});
+
+export const ImportDriveRcloneSchema = z.object({
+  accountId: z.string().min(1).nullable().optional(),
+  label: z.string().min(1).max(80).optional(),
+  remoteName: z.string().min(1).max(80).optional(),
+  configText: z.string().min(1).max(65536),
+  isDefault: z.boolean().optional(),
+  clientId: z.string().max(256).optional(),
+  clientSecret: z.string().max(256).optional(),
+  driveEmail: z.string().email().optional(),
+});
+
+export const UpdateDriveCredentialSchema = z.object({
+  label: z.string().min(1).max(80).optional(),
+  isDefault: z.boolean().optional(),
+  accountId: z.string().min(1).nullable().optional(),
 });
 
 export const MockAccountCreateSchema = z.object({

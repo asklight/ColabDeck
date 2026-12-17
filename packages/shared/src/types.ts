@@ -79,6 +79,7 @@ export interface RuntimeInstance {
   baseUrl: string;
   tokenExpiresAt: string;
   driveMounted: boolean;
+  driveMountMethod?: DriveMountMethod;
   workspaceReady?: boolean;
   workspacePhase?: 'connected' | 'mounting' | 'auth_required' | 'restoring' | 'verifying' | 'ready' | 'failed' | 'cancelled';
   workspaceError?: string;
@@ -134,6 +135,37 @@ export interface TelemetrySnapshot {
 }
 
 export type DriveChannel = 'runtime_ssd' | 'runtime_drive';
+
+export type DriveCredentialSource = 'oauth' | 'rclone_import';
+
+export type DriveMountMethod = 'rclone' | 'dfs_ephemeral' | 'existing';
+
+export interface DriveMountTimings {
+  kernelMs?: number;
+  prepMs?: number;
+  rcloneDownloadMs?: number;
+  rcloneExtractMs?: number;
+  mountMs?: number;
+  workspaceMs?: number;
+  totalMs: number;
+  rcloneSource?: string;
+  fuseMethod?: string;
+  attempts?: number;
+}
+
+export interface DriveCredentialSummary {
+  id: string;
+  accountId: string | null;
+  source: DriveCredentialSource;
+  label: string;
+  driveEmail: string | null;
+  remoteName: string;
+  hasCustomClient: boolean;
+  isDefault: boolean;
+  status: 'active' | 'error';
+  statusMessage?: string | null;
+  updatedAt: string;
+}
 
 export interface DriveEntry {
   name: string;
@@ -203,6 +235,8 @@ export interface AppSettings {
   mockMode: boolean;
   colabOAuthConfigured: boolean;
   colabOAuthClientIdMask: string;
+  driveOAuthConfigured: boolean;
+  driveOAuthClientIdMask: string;
   ccuPollIntervalSec: number;
   telemetryIntervalSec: number;
 }
